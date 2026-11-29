@@ -2,6 +2,13 @@
 
 All notable changes to **screen-share** are documented in this file.
 
+## [v2.5.0] - 2026-11-29
+
+### Added
+- **Split-Screen & 2×2 Grid View:** Watch 2 streams side-by-side or up to 4 streams simultaneously in a 2×2 grid (`G` shortcut or **Grid View** button in the active streams bar), with instant Focus ↔ Grid switching that keeps live P2P connections intact.
+- **Per-Tile Independent Audio & Controls:** Mute/unmute and adjust volume independently for each stream tile (persisted across Focus ↔ Grid toggles), click any tile to inspect its stats (`I`), double-click or click **Focus** to expand, and seamlessly auto-focus when entering Mini Player.
+- **Viewer Copy Room Code & Link:** Viewers can now copy the room code or shareable `/join/<CODE>` link directly from the viewer control bar in both the Desktop App and the Watch-Only Web App.
+
 ## [v2.4.0] - 2026-11-29
 
 ### Added
