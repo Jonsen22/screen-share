@@ -11,6 +11,14 @@ import {
   listAudioApps,
 } from "./audio/app-audio";
 import {
+  canUseGridView,
+  enterGridMode,
+  focusStream,
+  getGridColumnsMode,
+  GridViewState,
+  reconcileViewerLayout,
+} from "./grid-layout";
+import {
   DEFAULT_HOTKEYS,
   getCollisionMessages,
   hasHotkeyCollision,
@@ -178,6 +186,7 @@ const roomCodeInput = el<HTMLInputElement>("room-code-input");
 const btnJoinRoom = el<HTMLButtonElement>("btn-join-room");
 const viewerError = el<HTMLElement>("viewer-error");
 const viewerStreamsList = el<HTMLElement>("viewer-streams-list");
+const btnViewerGridToggle = el<HTMLButtonElement>("btn-viewer-grid-toggle");
 const viewerShareControls = el<HTMLElement>("viewer-share-controls");
 const viewerSharingPill = el<HTMLElement>("viewer-sharing-pill");
 const viewerSharingPillText = el<HTMLElement>("viewer-sharing-pill-text");
@@ -188,6 +197,7 @@ const btnViewerShareMute = el<HTMLButtonElement>("btn-viewer-share-mute");
 const viewerVideoWrap = el<HTMLElement>("viewer-video-wrap");
 const viewerVideo = el<HTMLVideoElement>("viewer-video");
 const viewerLocalPreview = el<HTMLVideoElement>("viewer-local-preview");
+const viewerGrid = el<HTMLElement>("viewer-grid");
 const viewerPausedOverlay = el<HTMLElement>("viewer-paused-overlay");
 const viewerPausedSub = el<HTMLElement>("viewer-paused-sub");
 const btnViewerResumeOverlay = el<HTMLButtonElement>("btn-viewer-resume-overlay");
@@ -195,6 +205,8 @@ const viewerBanner = el<HTMLElement>("viewer-banner");
 const viewerBannerText = el<HTMLElement>("viewer-banner-text");
 const btnUnmuteOverlay = el<HTMLButtonElement>("btn-unmute-overlay");
 const viewerRoomBadge = el<HTMLElement>("viewer-room-badge");
+const btnViewerCopyCode = el<HTMLButtonElement>("btn-viewer-copy-code");
+const btnViewerCopyLink = el<HTMLButtonElement>("btn-viewer-copy-link");
 const btnViewerMute = el<HTMLButtonElement>("btn-viewer-mute");
 const viewerVolume = el<HTMLInputElement>("viewer-volume");
 const btnToggleStats = el<HTMLButtonElement>("btn-toggle-stats");
@@ -268,6 +280,19 @@ let awaitingActiveSessionConfirm = false;
 let lastNonZeroViewerVolume = 1;
 let hostRemotePaused = false;
 let viewerRemotePaused = false;
+let viewerJoinedCode = "";
+let viewerActiveStreams: ActiveStreamInfo[] = [];
+let viewerSelfId = "";
+let viewerLayoutState: GridViewState = {
+  mode: "focus",
+  focusedStreamId: null,
+  gridStreamIds: [],
+};
+let cameFromGrid = false;
+let returnToGridAfterMiniPlayer = false;
+let applyingViewerLayout = false;
+let viewerCopyCodeTimer: number | null = null;
+let viewerCopyLinkTimer: number | null = null;
 let recordingHotkeyKey: keyof HotkeyBindings | null = null;
 let lastHotkeyStatus: HotkeyStatusMap | null = null;
 let minimizeToTrayOnClose =
@@ -303,6 +328,14 @@ function updateMiniPlayerUi(active: boolean, corner: MiniPlayerCorner): void {
   btnMiniPlayer.setAttribute("aria-pressed", String(active));
   const nextCorner = getNextCorner(corner);
   btnMiniSnap.title = `Snap corner (${MINI_PLAYER_CORNER_LABELS[corner]} → ${MINI_PLAYER_CORNER_LABELS[nextCorner]})`;
+
+  if (!active && returnToGridAfterMiniPlayer) {
+    returnToGridAfterMiniPlayer = false;
+    const availableIds = viewerActiveStreams.map((s) => s.streamerId);
+    if (isWatching && canUseGridView(availableIds.length)) {
+      applyViewerLayout(enterGridMode(viewerLayoutState, availableIds));
+    }
+  }
 }
 
 const miniPlayer = new MiniPlayerController({
@@ -1468,7 +1501,108 @@ hostHotkeyWarning.addEventListener("click", () => {
   openSettingsModal();
 });
 
-let viewerJoinedCode = "";
+interface StreamAudioSettings {
+  volume: number;
+  muted: boolean;
+  lastNonZeroVolume: number;
+}
+
+interface GridTileRecord {
+  streamId: string;
+  tile: HTMLDivElement;
+  video: HTMLVideoElement;
+  badge: HTMLSpanElement;
+  nameEl: HTMLSpanElement;
+  focusBtn: HTMLButtonElement;
+  audioWrap: HTMLDivElement;
+  muteBtn: HTMLButtonElement;
+  volumeSlider: HTMLInputElement;
+  pausedOverlay: HTMLDivElement;
+  pausedSub: HTMLParagraphElement;
+  banner: HTMLDivElement;
+  bannerText: HTMLSpanElement;
+  unmuteOverlay: HTMLButtonElement;
+}
+
+const streamAudioSettings = new Map<string, StreamAudioSettings>();
+const gridTileRecords = new Map<string, GridTileRecord>();
+
+function getStreamAudioSettings(streamId: string): StreamAudioSettings {
+  let settings = streamAudioSettings.get(streamId);
+  if (!settings) {
+    settings = { volume: 1, muted: false, lastNonZeroVolume: 1 };
+    streamAudioSettings.set(streamId, settings);
+  }
+  return settings;
+}
+
+function resetViewerCopyButtons(): void {
+  if (viewerCopyCodeTimer !== null) {
+    window.clearTimeout(viewerCopyCodeTimer);
+    viewerCopyCodeTimer = null;
+  }
+  if (viewerCopyLinkTimer !== null) {
+    window.clearTimeout(viewerCopyLinkTimer);
+    viewerCopyLinkTimer = null;
+  }
+  btnViewerCopyCode.textContent = "Copy Code";
+  btnViewerCopyLink.textContent = "Copy Link";
+}
+
+btnViewerCopyCode.addEventListener("click", async () => {
+  const code = viewerJoinedCode;
+  if (!code) return;
+  if (viewerCopyCodeTimer !== null) {
+    window.clearTimeout(viewerCopyCodeTimer);
+    viewerCopyCodeTimer = null;
+  }
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error("Clipboard unavailable");
+    }
+    await navigator.clipboard.writeText(code);
+    if (!isWatching || viewerJoinedCode !== code) return;
+    btnViewerCopyCode.textContent = "Copied!";
+  } catch {
+    if (!isWatching || viewerJoinedCode !== code) return;
+    btnViewerCopyCode.textContent = "Copy Failed";
+  }
+  if (viewerCopyCodeTimer !== null) {
+    window.clearTimeout(viewerCopyCodeTimer);
+  }
+  viewerCopyCodeTimer = window.setTimeout(() => {
+    viewerCopyCodeTimer = null;
+    btnViewerCopyCode.textContent = "Copy Code";
+  }, 1500);
+});
+
+btnViewerCopyLink.addEventListener("click", async () => {
+  const code = viewerJoinedCode;
+  if (!code) return;
+  if (viewerCopyLinkTimer !== null) {
+    window.clearTimeout(viewerCopyLinkTimer);
+    viewerCopyLinkTimer = null;
+  }
+  const url = buildJoinUrl(code);
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error("Clipboard unavailable");
+    }
+    await navigator.clipboard.writeText(url);
+    if (!isWatching || viewerJoinedCode !== code) return;
+    btnViewerCopyLink.textContent = "Copied!";
+  } catch {
+    if (!isWatching || viewerJoinedCode !== code) return;
+    btnViewerCopyLink.textContent = "Copy Failed";
+  }
+  if (viewerCopyLinkTimer !== null) {
+    window.clearTimeout(viewerCopyLinkTimer);
+  }
+  viewerCopyLinkTimer = window.setTimeout(() => {
+    viewerCopyLinkTimer = null;
+    btnViewerCopyLink.textContent = "Copy Link";
+  }, 1500);
+});
 
 function openCostreamModal(): void {
   if (!isWatching) return;
@@ -1554,25 +1688,429 @@ btnViewerShareMute.addEventListener("click", () => {
   handleToggleStreamAudioMute();
 });
 
-function renderViewerStreamsBar(
-  streams: ActiveStreamInfo[],
-  watchedStreamerId: string | null,
-  selfId: string
+function createPauseSvgIcon(): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const r1 = document.createElementNS(ns, "rect");
+  r1.setAttribute("x", "6");
+  r1.setAttribute("y", "4");
+  r1.setAttribute("width", "4");
+  r1.setAttribute("height", "16");
+  r1.setAttribute("rx", "1");
+  const r2 = document.createElementNS(ns, "rect");
+  r2.setAttribute("x", "14");
+  r2.setAttribute("y", "4");
+  r2.setAttribute("width", "4");
+  r2.setAttribute("height", "16");
+  r2.setAttribute("rx", "1");
+  svg.appendChild(r1);
+  svg.appendChild(r2);
+  return svg;
+}
+
+function applyTileAudioUi(rec: GridTileRecord): void {
+  const settings = getStreamAudioSettings(rec.streamId);
+  rec.video.volume = settings.volume;
+  rec.video.muted = settings.muted || settings.volume === 0;
+  rec.volumeSlider.value = String(settings.volume);
+  const muted = rec.video.muted || rec.video.volume === 0;
+  rec.muteBtn.textContent = muted ? "Unmute" : "Mute";
+  rec.muteBtn.setAttribute("aria-label", muted ? "Unmute stream" : "Mute stream");
+  if (!muted) {
+    rec.unmuteOverlay.classList.add("hidden");
+  }
+}
+
+function createGridTileRecord(streamId: string): GridTileRecord {
+  const tile = document.createElement("div");
+  tile.className = "viewer-grid-tile";
+  tile.dataset.streamId = streamId;
+
+  const video = document.createElement("video");
+  video.autoplay = true;
+  video.playsInline = true;
+  video.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    cameFromGrid = true;
+    const availableIds = viewerActiveStreams.map((s) => s.streamerId);
+    applyViewerLayout(focusStream(viewerLayoutState, streamId, availableIds));
+  });
+
+  const top = document.createElement("div");
+  top.className = "grid-tile-top";
+
+  const identity = document.createElement("div");
+  identity.className = "grid-tile-identity";
+
+  const badge = document.createElement("span");
+  badge.className = "grid-tile-badge";
+  badge.textContent = "LIVE";
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "grid-tile-name";
+
+  identity.appendChild(badge);
+  identity.appendChild(nameEl);
+
+  const focusBtn = document.createElement("button");
+  focusBtn.type = "button";
+  focusBtn.className = "btn btn-secondary btn-sm";
+  focusBtn.textContent = "Focus";
+  focusBtn.title = "Focus this stream";
+  focusBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    cameFromGrid = true;
+    const availableIds = viewerActiveStreams.map((s) => s.streamerId);
+    applyViewerLayout(focusStream(viewerLayoutState, streamId, availableIds));
+  });
+
+  top.appendChild(identity);
+  top.appendChild(focusBtn);
+
+  const pausedOverlay = document.createElement("div");
+  pausedOverlay.className = "paused-overlay hidden";
+  pausedOverlay.setAttribute("role", "status");
+  pausedOverlay.setAttribute("aria-live", "polite");
+
+  const pausedCard = document.createElement("div");
+  pausedCard.className = "paused-overlay-card";
+
+  const pausedIcon = document.createElement("div");
+  pausedIcon.className = "paused-overlay-icon";
+  pausedIcon.setAttribute("aria-hidden", "true");
+  pausedIcon.appendChild(createPauseSvgIcon());
+
+  const pausedTitle = document.createElement("div");
+  pausedTitle.className = "paused-overlay-title";
+  pausedTitle.textContent = "Stream Paused";
+
+  const pausedSub = document.createElement("p");
+  pausedSub.className = "paused-overlay-sub";
+  pausedSub.textContent = "Streamer will be right back.";
+
+  pausedCard.appendChild(pausedIcon);
+  pausedCard.appendChild(pausedTitle);
+  pausedCard.appendChild(pausedSub);
+  pausedOverlay.appendChild(pausedCard);
+
+  const banner = document.createElement("div");
+  banner.className = "center-banner hidden";
+  const bannerText = document.createElement("span");
+  banner.appendChild(bannerText);
+
+  const unmuteOverlay = document.createElement("button");
+  unmuteOverlay.type = "button";
+  unmuteOverlay.className = "unmute-overlay hidden";
+  unmuteOverlay.textContent = "Click to Unmute";
+
+  const controls = document.createElement("div");
+  controls.className = "grid-tile-controls";
+
+  const audioWrap = document.createElement("div");
+  audioWrap.className = "grid-tile-audio";
+
+  const muteBtn = document.createElement("button");
+  muteBtn.type = "button";
+  muteBtn.className = "btn btn-ghost btn-sm";
+  muteBtn.textContent = "Mute";
+
+  const volumeSlider = document.createElement("input");
+  volumeSlider.type = "range";
+  volumeSlider.className = "volume-slider";
+  volumeSlider.min = "0";
+  volumeSlider.max = "1";
+  volumeSlider.step = "0.02";
+  volumeSlider.value = "1";
+  volumeSlider.setAttribute("aria-label", "Stream Volume");
+
+  audioWrap.appendChild(muteBtn);
+  audioWrap.appendChild(volumeSlider);
+  controls.appendChild(audioWrap);
+
+  tile.appendChild(video);
+  tile.appendChild(top);
+  tile.appendChild(pausedOverlay);
+  tile.appendChild(banner);
+  tile.appendChild(unmuteOverlay);
+  tile.appendChild(controls);
+
+  const rec: GridTileRecord = {
+    streamId,
+    tile,
+    video,
+    badge,
+    nameEl,
+    focusBtn,
+    audioWrap,
+    muteBtn,
+    volumeSlider,
+    pausedOverlay,
+    pausedSub,
+    banner,
+    bannerText,
+    unmuteOverlay,
+  };
+
+  tile.addEventListener("click", (e) => {
+    if (viewerLayoutState.mode !== "grid") return;
+    const target = e.target;
+    if (target instanceof HTMLElement && target.closest("button, input")) return;
+    viewerLayoutState = { ...viewerLayoutState, focusedStreamId: streamId };
+    viewerManager.setPrimaryStream(streamId);
+    syncGridTilePrimaryState();
+    renderViewerStreamsBarUi();
+  });
+
+  muteBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const settings = getStreamAudioSettings(streamId);
+    if (settings.muted || settings.volume === 0) {
+      settings.volume = settings.lastNonZeroVolume > 0 ? settings.lastNonZeroVolume : 1;
+      settings.muted = false;
+    } else {
+      if (settings.volume > 0) {
+        settings.lastNonZeroVolume = settings.volume;
+      }
+      settings.muted = true;
+    }
+    applyTileAudioUi(rec);
+  });
+
+  volumeSlider.addEventListener("input", (e) => {
+    e.stopPropagation();
+    const raw = Number(volumeSlider.value);
+    const vol = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 1;
+    const settings = getStreamAudioSettings(streamId);
+    if (vol > 0) {
+      settings.lastNonZeroVolume = vol;
+    }
+    settings.volume = vol;
+    settings.muted = vol === 0;
+    applyTileAudioUi(rec);
+  });
+
+  unmuteOverlay.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const settings = getStreamAudioSettings(streamId);
+    const restored =
+      settings.volume > 0
+        ? settings.volume
+        : settings.lastNonZeroVolume > 0
+          ? settings.lastNonZeroVolume
+          : 1;
+    settings.volume = restored;
+    settings.lastNonZeroVolume = restored;
+    settings.muted = false;
+    applyTileAudioUi(rec);
+    void rec.video.play().catch(() => {});
+  });
+
+  return rec;
+}
+
+function syncGridTilePrimaryState(): void {
+  for (const [id, rec] of gridTileRecords.entries()) {
+    rec.tile.classList.toggle("is-primary", viewerLayoutState.focusedStreamId === id);
+  }
+}
+
+function updateGridTileState(rec: GridTileRecord): void {
+  const isSelf = Boolean(viewerSelfId && rec.streamId === viewerSelfId);
+  const info = viewerActiveStreams.find((s) => s.streamerId === rec.streamId);
+  const isPaused = isSelf
+    ? viewerManager.isSharedPaused()
+    : viewerManager.isStreamPaused(rec.streamId);
+  const bannerText = isSelf ? null : viewerManager.getStreamBanner(rec.streamId);
+  const mediaStream = viewerManager.getStream(rec.streamId);
+
+  rec.tile.classList.toggle("is-primary", viewerLayoutState.focusedStreamId === rec.streamId);
+  const displayName = isSelf ? "Your Stream (Preview)" : info?.nickname ?? "Stream";
+  rec.nameEl.textContent = displayName;
+  rec.nameEl.title = displayName;
+
+  if (isPaused) {
+    rec.badge.textContent = "PAUSED";
+    rec.badge.classList.add("is-paused");
+    rec.badge.classList.remove("is-self");
+  } else if (isSelf) {
+    rec.badge.textContent = "YOU";
+    rec.badge.classList.remove("is-paused");
+    rec.badge.classList.add("is-self");
+  } else {
+    rec.badge.textContent = "LIVE";
+    rec.badge.classList.remove("is-paused");
+    rec.badge.classList.remove("is-self");
+  }
+
+  if (isSelf) {
+    rec.audioWrap.classList.add("hidden");
+    rec.video.muted = true;
+    rec.unmuteOverlay.classList.add("hidden");
+  } else {
+    rec.audioWrap.classList.remove("hidden");
+    applyTileAudioUi(rec);
+  }
+
+  if (rec.video.srcObject !== mediaStream) {
+    rec.video.srcObject = mediaStream;
+    if (mediaStream) {
+      if (isSelf) {
+        rec.video.muted = true;
+        void rec.video.play().catch(() => {});
+      } else {
+        void rec.video.play().catch((err) => {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          if (viewerLayoutState.mode !== "grid" || rec.video.srcObject !== mediaStream) return;
+          const settings = getStreamAudioSettings(rec.streamId);
+          settings.muted = true;
+          applyTileAudioUi(rec);
+          rec.unmuteOverlay.classList.remove("hidden");
+          void rec.video.play().catch(() => {});
+        });
+      }
+    } else {
+      rec.unmuteOverlay.classList.add("hidden");
+    }
+  }
+
+  rec.pausedSub.textContent = isSelf
+    ? "Your stream is paused."
+    : "Streamer will be right back.";
+  rec.pausedOverlay.classList.toggle("hidden", !isPaused);
+
+  if (bannerText) {
+    rec.bannerText.textContent = bannerText;
+    rec.banner.classList.remove("hidden");
+  } else {
+    rec.banner.classList.add("hidden");
+  }
+}
+
+function syncGridTiles(): void {
+  const desiredIds = viewerLayoutState.gridStreamIds;
+  const desiredSet = new Set(desiredIds);
+  const colsMode = getGridColumnsMode(desiredIds.length);
+  viewerGrid.classList.toggle("layout-single", colsMode === "single");
+  viewerGrid.classList.toggle("layout-split", colsMode === "split");
+  viewerGrid.classList.toggle("layout-quad", colsMode === "quad");
+
+  for (const [id, rec] of Array.from(gridTileRecords.entries())) {
+    if (!desiredSet.has(id)) {
+      rec.video.srcObject = null;
+      rec.tile.remove();
+      gridTileRecords.delete(id);
+    }
+  }
+
+  for (let i = 0; i < desiredIds.length; i++) {
+    const id = desiredIds[i];
+    let rec = gridTileRecords.get(id);
+    if (!rec) {
+      rec = createGridTileRecord(id);
+      gridTileRecords.set(id, rec);
+    }
+    const currentChild = viewerGrid.children[i];
+    if (currentChild !== rec.tile) {
+      viewerGrid.insertBefore(rec.tile, currentChild ?? null);
+    }
+    updateGridTileState(rec);
+  }
+}
+
+function detachAllGridTiles(removeFromDom: boolean): void {
+  for (const rec of gridTileRecords.values()) {
+    rec.video.srcObject = null;
+    rec.unmuteOverlay.classList.add("hidden");
+    if (removeFromDom) {
+      rec.tile.remove();
+    }
+  }
+  if (removeFromDom) {
+    gridTileRecords.clear();
+  }
+}
+
+function attachFocusedRemoteStream(
+  streamId: string | null,
+  stream: MediaStream | null
 ): void {
-  viewerStreamsList.innerHTML = "";
+  if (!stream) {
+    viewerVideo.srcObject = null;
+    btnUnmuteOverlay.classList.add("hidden");
+    return;
+  }
+  if (viewerVideo.srcObject !== stream) {
+    viewerVideo.srcObject = stream;
+  }
+  if (streamId) {
+    const settings = getStreamAudioSettings(streamId);
+    lastNonZeroViewerVolume = settings.lastNonZeroVolume;
+    viewerVideo.volume = settings.volume;
+    viewerVideo.muted = settings.muted || settings.volume === 0;
+  } else {
+    const targetVol = Number(viewerVolume.value);
+    if (targetVol > 0) {
+      lastNonZeroViewerVolume = targetVol;
+    }
+    viewerVideo.volume = targetVol;
+    viewerVideo.muted = targetVol === 0;
+  }
+  syncViewerAudioUi();
+  void viewerVideo.play().catch((err) => {
+    if (err instanceof DOMException && err.name === "AbortError") return;
+    if (viewerLayoutState.mode !== "focus" || viewerVideo.srcObject !== stream) return;
+    // Browser blocked unmuted autoplay — start muted and prompt user with one-click unmute
+    if (streamId) {
+      const settings = getStreamAudioSettings(streamId);
+      settings.muted = true;
+    }
+    viewerVideo.muted = true;
+    syncViewerAudioUi();
+    btnUnmuteOverlay.classList.remove("hidden");
+    void viewerVideo.play().catch(() => {});
+  });
+}
+
+function renderViewerStreamsBarUi(): void {
+  const streams = viewerActiveStreams;
+  const selfId = viewerSelfId;
+  const inGrid = viewerLayoutState.mode === "grid";
+  const gridSet = new Set(viewerLayoutState.gridStreamIds);
+  const gridAvailable = canUseGridView(streams.length);
+
+  btnViewerGridToggle.classList.toggle("hidden", !gridAvailable);
+  btnViewerGridToggle.classList.toggle("btn-active", inGrid);
+  btnViewerGridToggle.setAttribute("aria-pressed", String(inGrid));
+  btnViewerGridToggle.textContent = inGrid
+    ? "Focus View"
+    : cameFromGrid
+      ? "Back to Grid"
+      : "Grid View";
+
+  viewerStreamsList.textContent = "";
   if (streams.length === 0) {
     const empty = document.createElement("span");
     empty.className = "muted small";
     empty.textContent = "No active streams";
     viewerStreamsList.appendChild(empty);
   } else {
+    const availableIds = streams.map((s) => s.streamerId);
     for (const stream of streams) {
       const isSelf = stream.streamerId === selfId;
-      const isActive = watchedStreamerId === stream.streamerId;
+      const isActive = viewerLayoutState.focusedStreamId === stream.streamerId;
+      const isInGrid = inGrid && gridSet.has(stream.streamerId);
       const btn = document.createElement("button");
       btn.type = "button";
       btn.role = "tab";
-      btn.className = `stream-pill${isSelf ? " is-self" : ""}${isActive ? " active" : ""}`;
+      btn.className = `stream-pill${isSelf ? " is-self" : ""}${isInGrid ? " in-grid" : ""}${isActive ? " active" : ""}`;
       btn.setAttribute("aria-selected", String(isActive));
       const dot = document.createElement("span");
       dot.className = "stream-pill-dot";
@@ -1581,26 +2119,29 @@ function renderViewerStreamsBar(
         document.createTextNode(isSelf ? "Your Stream (Preview)" : stream.nickname)
       );
       btn.addEventListener("click", () => {
-        viewerManager.watchStream(stream.streamerId);
+        cameFromGrid = inGrid;
+        applyViewerLayout(focusStream(viewerLayoutState, stream.streamerId, availableIds));
       });
       viewerStreamsList.appendChild(btn);
     }
   }
 
-  const viewingSelf = Boolean(selfId && watchedStreamerId === selfId);
-  if (viewingSelf) {
-    viewerVideo.classList.add("hidden");
-    viewerLocalPreview.classList.remove("hidden");
-    btnUnmuteOverlay.classList.add("hidden");
+  const focusedId = viewerLayoutState.focusedStreamId;
+  const viewingSelf = Boolean(selfId && focusedId === selfId);
+  if (inGrid) {
+    viewerRoomBadge.textContent = `Room ${viewerJoinedCode} · Grid (${viewerLayoutState.gridStreamIds.length})`;
+    const primaryStream = streams.find((s) => s.streamerId === focusedId);
+    miniPlayerLabel.textContent = primaryStream
+      ? primaryStream.nickname
+      : `Room ${viewerJoinedCode}`;
+  } else if (viewingSelf) {
     viewerRoomBadge.textContent = `Room ${viewerJoinedCode} · Your Preview (Muted)`;
     miniPlayerLabel.textContent = "Your Preview";
     miniPlayerAudioBar.classList.add("hidden");
     btnMiniMute.disabled = true;
     miniVolume.disabled = true;
   } else {
-    viewerLocalPreview.classList.add("hidden");
-    viewerVideo.classList.remove("hidden");
-    const activeStream = streams.find((s) => s.streamerId === watchedStreamerId);
+    const activeStream = streams.find((s) => s.streamerId === focusedId);
     viewerRoomBadge.textContent = activeStream
       ? `Room ${viewerJoinedCode} · ${activeStream.nickname}`
       : `Room ${viewerJoinedCode}`;
@@ -1613,6 +2154,113 @@ function renderViewerStreamsBar(
   }
   syncViewerStagePausedOverlay();
 }
+
+function applyViewerLayout(nextState: GridViewState): void {
+  const availableIds = viewerActiveStreams.map((s) => s.streamerId);
+  const reconciled = reconcileViewerLayout(nextState, availableIds);
+  viewerLayoutState = reconciled;
+
+  if (reconciled.mode === "grid") {
+    cameFromGrid = false;
+  } else if (!canUseGridView(availableIds.length)) {
+    cameFromGrid = false;
+  }
+
+  const streamIdsToWatch =
+    reconciled.mode === "grid"
+      ? reconciled.gridStreamIds
+      : reconciled.focusedStreamId
+        ? [reconciled.focusedStreamId]
+        : [];
+
+  // Zero double-audio rule: detach inactive surfaces BEFORE setWatchedStreams()
+  if (reconciled.mode === "grid") {
+    viewerVideo.srcObject = null;
+    viewerLocalPreview.srcObject = null;
+  } else {
+    detachAllGridTiles(false);
+  }
+
+  applyingViewerLayout = true;
+  try {
+    viewerManager.setWatchedStreams(streamIdsToWatch, reconciled.focusedStreamId);
+  } finally {
+    applyingViewerLayout = false;
+  }
+
+  if (reconciled.mode === "grid") {
+    viewerVideo.classList.add("hidden");
+    viewerLocalPreview.classList.add("hidden");
+    viewerPausedOverlay.classList.add("hidden");
+    viewerBanner.classList.add("hidden");
+    btnUnmuteOverlay.classList.add("hidden");
+    btnViewerMute.classList.add("hidden");
+    viewerVolume.classList.add("hidden");
+
+    viewerVideoWrap.classList.add("is-grid-mode");
+    viewerGrid.classList.remove("hidden");
+    syncGridTiles();
+  } else {
+    viewerGrid.classList.add("hidden");
+    viewerVideoWrap.classList.remove("is-grid-mode");
+    btnViewerMute.classList.remove("hidden");
+    viewerVolume.classList.remove("hidden");
+
+    const focusedId = reconciled.focusedStreamId;
+    const viewingSelf = Boolean(viewerSelfId && focusedId === viewerSelfId);
+    if (viewingSelf) {
+      viewerVideo.srcObject = null;
+      viewerVideo.classList.add("hidden");
+      const preview = viewerManager.getStream(viewerSelfId);
+      if (viewerLocalPreview.srcObject !== preview) {
+        viewerLocalPreview.srcObject = preview;
+      }
+      viewerLocalPreview.classList.remove("hidden");
+      btnUnmuteOverlay.classList.add("hidden");
+      viewerBanner.classList.add("hidden");
+    } else {
+      viewerLocalPreview.srcObject = null;
+      viewerLocalPreview.classList.add("hidden");
+      viewerVideo.classList.remove("hidden");
+      attachFocusedRemoteStream(
+        focusedId,
+        focusedId ? viewerManager.getStream(focusedId) : null
+      );
+      viewerRemotePaused = focusedId ? viewerManager.isStreamPaused(focusedId) : false;
+      const bannerText = focusedId ? viewerManager.getStreamBanner(focusedId) : null;
+      if (bannerText) {
+        viewerBannerText.textContent = bannerText;
+        viewerBanner.classList.remove("hidden");
+      } else if (availableIds.length === 0) {
+        viewerBannerText.textContent = "Waiting for someone to share their screen...";
+        viewerBanner.classList.remove("hidden");
+      } else {
+        viewerBanner.classList.add("hidden");
+      }
+    }
+  }
+
+  renderViewerStreamsBarUi();
+}
+
+function toggleViewerGridMode(): void {
+  if (!isWatching || miniPlayer.isEngaged()) return;
+  const availableIds = viewerActiveStreams.map((s) => s.streamerId);
+  if (!canUseGridView(availableIds.length)) return;
+  if (viewerLayoutState.mode === "grid") {
+    cameFromGrid = false;
+    applyViewerLayout(
+      focusStream(viewerLayoutState, viewerLayoutState.focusedStreamId, availableIds)
+    );
+  } else {
+    cameFromGrid = false;
+    applyViewerLayout(enterGridMode(viewerLayoutState, availableIds));
+  }
+}
+
+btnViewerGridToggle.addEventListener("click", () => {
+  toggleViewerGridMode();
+});
 
 function syncViewerAudioUi(): void {
   const volStr = String(viewerVideo.volume);
@@ -1633,33 +2281,68 @@ function applyViewerVolume(rawVol: number): void {
   if (vol > 0) {
     lastNonZeroViewerVolume = vol;
   }
+  const focusedId = viewerLayoutState.focusedStreamId;
+  if (focusedId && focusedId !== viewerSelfId) {
+    const settings = getStreamAudioSettings(focusedId);
+    if (vol > 0) settings.lastNonZeroVolume = vol;
+    settings.volume = vol;
+    settings.muted = vol === 0;
+  }
   viewerVideo.volume = vol;
   viewerVideo.muted = vol === 0;
   syncViewerAudioUi();
 }
 
 function toggleViewerMute(): void {
+  const focusedId = viewerLayoutState.focusedStreamId;
+  const settings =
+    focusedId && focusedId !== viewerSelfId ? getStreamAudioSettings(focusedId) : null;
+
   if (viewerVideo.muted || viewerVideo.volume === 0) {
-    const restored = lastNonZeroViewerVolume > 0 ? lastNonZeroViewerVolume : 1;
+    const restored =
+      (settings && settings.lastNonZeroVolume > 0
+        ? settings.lastNonZeroVolume
+        : lastNonZeroViewerVolume > 0
+          ? lastNonZeroViewerVolume
+          : 1);
     viewerVideo.volume = restored;
     viewerVideo.muted = false;
+    if (settings) {
+      settings.volume = restored;
+      settings.muted = false;
+    }
   } else {
     if (viewerVideo.volume > 0) {
       lastNonZeroViewerVolume = viewerVideo.volume;
+      if (settings) settings.lastNonZeroVolume = viewerVideo.volume;
     }
     viewerVideo.muted = true;
+    if (settings) settings.muted = true;
   }
   syncViewerAudioUi();
 }
 
 // Viewer Manager
 const viewerManager = new ViewerManager({
-  onJoined(code, hostNickname) {
+  onJoined(code, hostNickname, viewerId) {
     isWatching = true;
     viewerJoinedCode = code;
+    viewerSelfId = viewerId;
+    viewerActiveStreams = [];
+    viewerLayoutState = { mode: "focus", focusedStreamId: null, gridStreamIds: [] };
+    cameFromGrid = false;
+    returnToGridAfterMiniPlayer = false;
+    streamAudioSettings.clear();
+    detachAllGridTiles(true);
+    resetViewerCopyButtons();
     setTabsLocked(true);
     showAlert(viewerError, null);
     btnUnmuteOverlay.classList.add("hidden");
+    viewerGrid.classList.add("hidden");
+    viewerVideoWrap.classList.remove("is-grid-mode");
+    btnViewerGridToggle.classList.add("hidden");
+    btnViewerMute.classList.remove("hidden");
+    viewerVolume.classList.remove("hidden");
     viewerLocalPreview.srcObject = null;
     viewerLocalPreview.classList.add("hidden");
     viewerVideo.classList.remove("hidden");
@@ -1682,32 +2365,48 @@ const viewerManager = new ViewerManager({
   },
 
   onStream(stream) {
-    if (!stream) {
+    if (applyingViewerLayout) return;
+    if (viewerLayoutState.mode === "grid") {
       viewerVideo.srcObject = null;
-      btnUnmuteOverlay.classList.add("hidden");
       return;
     }
-    if (viewerVideo.srcObject !== stream) {
-      viewerVideo.srcObject = stream;
+    attachFocusedRemoteStream(viewerLayoutState.focusedStreamId, stream);
+  },
+
+  onStreamMediaChange(streamId, _stream) {
+    if (viewerLayoutState.mode !== "grid") return;
+    const rec = gridTileRecords.get(streamId);
+    if (rec) {
+      updateGridTileState(rec);
     }
-    const targetVol = Number(viewerVolume.value);
-    if (targetVol > 0) {
-      lastNonZeroViewerVolume = targetVol;
+  },
+
+  onStreamPausedChange(streamId, _paused) {
+    if (viewerLayoutState.mode !== "grid") return;
+    const rec = gridTileRecords.get(streamId);
+    if (rec) {
+      updateGridTileState(rec);
     }
-    viewerVideo.volume = targetVol;
-    viewerVideo.muted = targetVol === 0;
-    syncViewerAudioUi();
-    void viewerVideo.play().catch(() => {
-      // Browser blocked unmuted autoplay — start muted and prompt user with one-click unmute
-      viewerVideo.muted = true;
-      syncViewerAudioUi();
-      btnUnmuteOverlay.classList.remove("hidden");
-      void viewerVideo.play().catch(() => {});
-    });
+  },
+
+  onStreamBannerChange(streamId, _text) {
+    if (viewerLayoutState.mode !== "grid") return;
+    const rec = gridTileRecords.get(streamId);
+    if (rec) {
+      updateGridTileState(rec);
+    }
   },
 
   onLocalPreviewChange(stream, sharing) {
-    viewerLocalPreview.srcObject = stream;
+    if (viewerLayoutState.mode === "grid") {
+      viewerLocalPreview.srcObject = null;
+      const selfRec = viewerSelfId ? gridTileRecords.get(viewerSelfId) : undefined;
+      if (selfRec) {
+        updateGridTileState(selfRec);
+      }
+    } else {
+      viewerLocalPreview.srcObject = stream;
+    }
     viewerShareControls.classList.toggle("hidden", !sharing);
     if (sharing) {
       btnViewerShare.textContent = "Stop Sharing";
@@ -1724,10 +2423,24 @@ const viewerManager = new ViewerManager({
   },
 
   onActiveStreamsChange(streams, watchedStreamerId, selfId) {
-    renderViewerStreamsBar(streams, watchedStreamerId, selfId);
+    viewerActiveStreams = streams;
+    viewerSelfId = selfId;
+    if (applyingViewerLayout) return;
+
+    const availableIds = streams.map((s) => s.streamerId);
+    const seedState: GridViewState =
+      viewerLayoutState.focusedStreamId === null && watchedStreamerId
+        ? { ...viewerLayoutState, focusedStreamId: watchedStreamerId }
+        : viewerLayoutState;
+    applyViewerLayout(reconcileViewerLayout(seedState, availableIds));
   },
 
   onBanner(text) {
+    if (applyingViewerLayout) return;
+    if (viewerLayoutState.mode === "grid") {
+      viewerBanner.classList.add("hidden");
+      return;
+    }
     if (!text) {
       viewerBanner.classList.add("hidden");
     } else {
@@ -1738,6 +2451,7 @@ const viewerManager = new ViewerManager({
 
   onRemotePausedChange(paused) {
     viewerRemotePaused = paused;
+    if (applyingViewerLayout) return;
     syncViewerStagePausedOverlay();
   },
 
@@ -1760,7 +2474,15 @@ const viewerManager = new ViewerManager({
   onEnded(reason) {
     isWatching = false;
     viewerJoinedCode = "";
+    viewerSelfId = "";
+    viewerActiveStreams = [];
+    viewerLayoutState = { mode: "focus", focusedStreamId: null, gridStreamIds: [] };
+    cameFromGrid = false;
+    returnToGridAfterMiniPlayer = false;
     viewerRemotePaused = false;
+    streamAudioSettings.clear();
+    detachAllGridTiles(true);
+    resetViewerCopyButtons();
     void miniPlayer.exit();
     closeCostreamModal();
     setTabsLocked(false);
@@ -1770,6 +2492,11 @@ const viewerManager = new ViewerManager({
     }
     viewerVideo.srcObject = null;
     viewerLocalPreview.srcObject = null;
+    viewerGrid.classList.add("hidden");
+    viewerVideoWrap.classList.remove("is-grid-mode");
+    btnViewerGridToggle.classList.add("hidden");
+    btnViewerMute.classList.remove("hidden");
+    viewerVolume.classList.remove("hidden");
     viewerLocalPreview.classList.add("hidden");
     viewerVideo.classList.remove("hidden");
     viewerShareControls.classList.add("hidden");
@@ -1794,6 +2521,9 @@ const viewerManager = new ViewerManager({
 });
 
 btnUnmuteOverlay.addEventListener("click", () => {
+  const focusedId = viewerLayoutState.focusedStreamId;
+  const settings =
+    focusedId && focusedId !== viewerSelfId ? getStreamAudioSettings(focusedId) : null;
   const restored =
     Number(viewerVolume.value) > 0
       ? Number(viewerVolume.value)
@@ -1801,6 +2531,11 @@ btnUnmuteOverlay.addEventListener("click", () => {
         ? lastNonZeroViewerVolume
         : 1;
   lastNonZeroViewerVolume = restored;
+  if (settings) {
+    settings.volume = restored;
+    settings.lastNonZeroVolume = restored;
+    settings.muted = false;
+  }
   viewerVideo.volume = restored;
   viewerVideo.muted = false;
   syncViewerAudioUi();
@@ -1841,6 +2576,7 @@ viewerJoinForm.addEventListener("submit", async (e) => {
 });
 
 btnLeaveRoom.addEventListener("click", () => {
+  returnToGridAfterMiniPlayer = false;
   void miniPlayer.exit();
   viewerManager.leave();
 });
@@ -1882,10 +2618,44 @@ function handleViewerSurfaceDblClick(): void {
   }
 }
 
+async function enterMiniPlayerFromViewer(): Promise<void> {
+  if (!isWatching || activeMode !== "viewer" || !miniPlayer.isSupported()) return;
+  if (miniPlayer.isEngaged()) {
+    await miniPlayer.exit();
+    return;
+  }
+  const wasInGrid = viewerLayoutState.mode === "grid";
+  if (wasInGrid) {
+    returnToGridAfterMiniPlayer = true;
+    const availableIds = viewerActiveStreams.map((s) => s.streamerId);
+    const targetId =
+      viewerLayoutState.focusedStreamId ?? viewerLayoutState.gridStreamIds[0] ?? null;
+    applyViewerLayout(focusStream(viewerLayoutState, targetId, availableIds));
+  }
+  try {
+    await miniPlayer.enter();
+    if (!miniPlayer.isEngaged() && wasInGrid && returnToGridAfterMiniPlayer) {
+      returnToGridAfterMiniPlayer = false;
+      const availableIds = viewerActiveStreams.map((s) => s.streamerId);
+      if (isWatching && canUseGridView(availableIds.length)) {
+        applyViewerLayout(enterGridMode(viewerLayoutState, availableIds));
+      }
+    }
+  } catch {
+    if (wasInGrid && returnToGridAfterMiniPlayer) {
+      returnToGridAfterMiniPlayer = false;
+      const availableIds = viewerActiveStreams.map((s) => s.streamerId);
+      if (isWatching && canUseGridView(availableIds.length)) {
+        applyViewerLayout(enterGridMode(viewerLayoutState, availableIds));
+      }
+    }
+  }
+}
+
 btnToggleStats.addEventListener("click", toggleStats);
 btnMiniPlayer.addEventListener("click", () => {
   if (!isWatching || activeMode !== "viewer") return;
-  void miniPlayer.toggle();
+  void enterMiniPlayerFromViewer();
 });
 btnMiniSnap.addEventListener("click", () => {
   void miniPlayer.snapNextCorner();
@@ -1923,6 +2693,12 @@ function syncHostStageOverlays(): void {
 }
 
 function syncViewerStagePausedOverlay(): void {
+  if (viewerLayoutState.mode === "grid") {
+    viewerPausedOverlay.classList.add("hidden");
+    btnViewerResumeOverlay.classList.add("hidden");
+    return;
+  }
+
   const viewingSelf =
     isWatching &&
     viewerManager.isSharing() &&
@@ -2005,6 +2781,12 @@ function syncAllLiveControlsAndTray(): void {
 
   syncHostStageOverlays();
   syncViewerStagePausedOverlay();
+  if (isWatching && viewerLayoutState.mode === "grid" && viewerSelfId) {
+    const selfRec = gridTileRecords.get(viewerSelfId);
+    if (selfRec) {
+      updateGridTileState(selfRec);
+    }
+  }
   syncTrayState();
 }
 
@@ -2265,9 +3047,11 @@ window.addEventListener("keydown", (e) => {
     toggleStats();
   } else if (e.key === "f" || e.key === "F") {
     void toggleFullscreen();
+  } else if (e.key === "g" || e.key === "G") {
+    toggleViewerGridMode();
   } else if ((e.key === "p" || e.key === "P") && miniPlayer.isSupported()) {
     e.preventDefault();
-    void miniPlayer.enter();
+    void enterMiniPlayerFromViewer();
   }
 });
 

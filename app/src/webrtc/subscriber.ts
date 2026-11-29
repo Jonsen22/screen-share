@@ -52,6 +52,10 @@ export class StreamSubscriber {
     return this.remotePaused;
   }
 
+  getConnectionState(): RTCPeerConnectionState | "idle" {
+    return this.pc ? this.pc.connectionState : "idle";
+  }
+
   watch(streamerId: string, streamerNickname?: string): void {
     if (
       this.watchedStreamerId === streamerId &&
@@ -218,8 +222,16 @@ export class StreamSubscriber {
   }
 
   private async pollStats(): Promise<void> {
+    if (!this.callbacks.onStats) return;
+    const stats = await this.getStats();
+    if (stats) {
+      this.callbacks.onStats(stats);
+    }
+  }
+
+  async getStats(): Promise<ViewerStats | null> {
     const pc = this.pc;
-    if (!pc || !this.watchedStreamerId || !this.callbacks.onStats) return;
+    if (!pc || !this.watchedStreamerId) return null;
 
     try {
       const report = await pc.getStats();
@@ -293,7 +305,7 @@ export class StreamSubscriber {
       const lossPct =
         totalPackets > 0 ? `${((Math.max(0, packetsLost) / totalPackets) * 100).toFixed(1)}%` : "0.0%";
 
-      this.callbacks.onStats({
+      return {
         resolution: width && height ? `${width}×${height}` : "-",
         fps: fps ? `${Math.round(fps)} fps` : "-",
         bitrate: bitrateLabel,
@@ -302,9 +314,10 @@ export class StreamSubscriber {
         packetLoss: lossPct,
         codec: codecs.get(codecId) ?? "-",
         state: pc.connectionState,
-      });
+      };
     } catch {
       // Ignore transient stats errors
+      return null;
     }
   }
 }

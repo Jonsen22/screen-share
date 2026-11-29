@@ -8,6 +8,9 @@ export type { ViewerStats } from "./subscriber";
 export interface ViewerCallbacks {
   onJoined: (code: string, hostNickname: string, viewerId: string) => void;
   onStream: (stream: MediaStream | null) => void;
+  onStreamMediaChange?: (streamId: string, stream: MediaStream | null) => void;
+  onStreamPausedChange?: (streamId: string, paused: boolean) => void;
+  onStreamBannerChange?: (streamId: string, text: string | null) => void;
   onLocalPreviewChange?: (stream: MediaStream | null, sharing: boolean) => void;
   onActiveStreamsChange?: (
     streams: ActiveStreamInfo[],
@@ -24,7 +27,11 @@ export interface ViewerCallbacks {
 
 export class ViewerManager {
   private signaling = new SignalingClient();
-  private subscriber: StreamSubscriber;
+  private subscribers = new Map<string, StreamSubscriber>();
+  private streams = new Map<string, MediaStream>();
+  private pausedStreams = new Set<string>();
+  private streamBanners = new Map<string, string>();
+  private primaryStreamId: string | null = null;
   private publisher: StreamPublisher;
   private activeStreams = new Map<string, ActiveStreamInfo>();
   private reconnectTimer: number | null = null;
@@ -41,13 +48,6 @@ export class ViewerManager {
 
   constructor(callbacks: ViewerCallbacks) {
     this.callbacks = callbacks;
-
-    this.subscriber = new StreamSubscriber(this.signaling, {
-      onStream: (stream) => this.callbacks.onStream(stream),
-      onBanner: (text) => this.callbacks.onBanner(text),
-      onPausedChange: (paused) => this.callbacks.onRemotePausedChange?.(paused),
-      onStats: (stats) => this.callbacks.onStats(stats),
-    });
 
     this.publisher = new StreamPublisher(this.signaling, {
       onStreamChanged: (stream) => {
@@ -74,7 +74,220 @@ export class ViewerManager {
 
   getWatchedStreamerId(): string | null {
     if (this.viewingSelfPreview) return this.viewerId;
-    return this.subscriber.getWatchedStreamerId();
+    if (this.primaryStreamId && this.subscribers.has(this.primaryStreamId)) {
+      return this.primaryStreamId;
+    }
+    const first = this.subscribers.keys().next();
+    return first.done ? null : first.value;
+  }
+
+  getWatchedStreamIds(): string[] {
+    return Array.from(this.subscribers.keys());
+  }
+
+  getStream(streamId: string): MediaStream | null {
+    if (streamId === this.viewerId && this.sharing) {
+      return this.publisher.getPreviewStream();
+    }
+    return this.streams.get(streamId) ?? null;
+  }
+
+  isStreamPaused(streamId: string): boolean {
+    if (streamId === this.viewerId && this.sharing) {
+      return this.publisher.isPaused();
+    }
+    return this.pausedStreams.has(streamId);
+  }
+
+  getStreamBanner(streamId: string): string | null {
+    return this.streamBanners.get(streamId) ?? null;
+  }
+
+  async getStats(streamId?: string): Promise<ViewerStats | null> {
+    const targetId =
+      streamId ?? (this.viewingSelfPreview ? null : this.primaryStreamId);
+    if (!targetId) return null;
+    const sub = this.subscribers.get(targetId);
+    if (!sub) return null;
+    return sub.getStats();
+  }
+
+  setPrimaryStream(streamId: string | null): void {
+    if (!this.active) return;
+
+    if (streamId === this.viewerId && this.sharing) {
+      this.primaryStreamId = this.viewerId;
+      this.viewingSelfPreview = true;
+    } else if (streamId && this.subscribers.has(streamId)) {
+      this.primaryStreamId = streamId;
+      this.viewingSelfPreview = false;
+    } else if (streamId === null) {
+      this.primaryStreamId = null;
+      this.viewingSelfPreview = false;
+    } else {
+      return;
+    }
+
+    this.syncPrimaryCallbacks();
+    if (!this.viewingSelfPreview && this.primaryStreamId) {
+      const targetId = this.primaryStreamId;
+      void this.getStats(targetId).then((stats) => {
+        if (stats && !this.viewingSelfPreview && this.primaryStreamId === targetId) {
+          this.callbacks.onStats(stats);
+        }
+      });
+    }
+  }
+
+  private syncPrimaryCallbacks(): void {
+    if (this.viewingSelfPreview) {
+      this.callbacks.onStream(null);
+      this.callbacks.onRemotePausedChange?.(false);
+      this.callbacks.onBanner(null);
+      return;
+    }
+
+    if (this.primaryStreamId && this.subscribers.has(this.primaryStreamId)) {
+      this.callbacks.onStream(this.streams.get(this.primaryStreamId) ?? null);
+      this.callbacks.onRemotePausedChange?.(
+        this.pausedStreams.has(this.primaryStreamId)
+      );
+      this.callbacks.onBanner(this.streamBanners.get(this.primaryStreamId) ?? null);
+      return;
+    }
+
+    this.callbacks.onStream(null);
+    this.callbacks.onRemotePausedChange?.(false);
+  }
+
+  private createSubscriberFor(streamerId: string): StreamSubscriber {
+    const sub = new StreamSubscriber(this.signaling, {
+      onStream: (stream) => {
+        if (this.subscribers.get(streamerId) !== sub) return;
+        if (stream) {
+          this.streams.set(streamerId, stream);
+        } else {
+          this.streams.delete(streamerId);
+        }
+        this.callbacks.onStreamMediaChange?.(streamerId, stream);
+        if (!this.viewingSelfPreview && this.primaryStreamId === streamerId) {
+          this.callbacks.onStream(stream);
+        }
+      },
+      onBanner: (text) => {
+        if (this.subscribers.get(streamerId) !== sub) return;
+        if (text) {
+          this.streamBanners.set(streamerId, text);
+        } else {
+          this.streamBanners.delete(streamerId);
+        }
+        this.callbacks.onStreamBannerChange?.(streamerId, text);
+        if (!this.viewingSelfPreview && this.primaryStreamId === streamerId) {
+          this.callbacks.onBanner(text);
+        }
+      },
+      onPausedChange: (paused) => {
+        if (this.subscribers.get(streamerId) !== sub) return;
+        if (paused) {
+          this.pausedStreams.add(streamerId);
+        } else {
+          this.pausedStreams.delete(streamerId);
+        }
+        this.callbacks.onStreamPausedChange?.(streamerId, paused);
+        if (!this.viewingSelfPreview && this.primaryStreamId === streamerId) {
+          this.callbacks.onRemotePausedChange?.(paused);
+        }
+      },
+      onStats: (stats) => {
+        if (this.subscribers.get(streamerId) !== sub) return;
+        if (!this.viewingSelfPreview && this.primaryStreamId === streamerId) {
+          this.callbacks.onStats(stats);
+        }
+      },
+    });
+    return sub;
+  }
+
+  private teardownSubscriber(streamerId: string, notifyServer: boolean): void {
+    const sub = this.subscribers.get(streamerId);
+    if (!sub) return;
+    this.subscribers.delete(streamerId);
+    const hadStream = this.streams.delete(streamerId);
+    const wasPaused = this.pausedStreams.delete(streamerId);
+    const hadBanner = this.streamBanners.delete(streamerId);
+    sub.stopWatching(notifyServer);
+    if (hadStream) {
+      this.callbacks.onStreamMediaChange?.(streamerId, null);
+    }
+    if (wasPaused) {
+      this.callbacks.onStreamPausedChange?.(streamerId, false);
+    }
+    if (hadBanner) {
+      this.callbacks.onStreamBannerChange?.(streamerId, null);
+    }
+  }
+
+  setWatchedStreams(streamIds: string[], primaryId?: string | null): void {
+    if (!this.active) return;
+
+    const desiredRemoteIds: string[] = [];
+    const desiredRemoteSet = new Set<string>();
+    let selfRequested = false;
+
+    for (const id of streamIds) {
+      if (!id) continue;
+      if (id === this.viewerId) {
+        if (this.sharing) selfRequested = true;
+        continue;
+      }
+      if (!this.activeStreams.has(id) || desiredRemoteSet.has(id)) continue;
+      desiredRemoteSet.add(id);
+      desiredRemoteIds.push(id);
+    }
+
+    let nextPrimaryId: string | null = null;
+    let nextViewingSelf = false;
+    if (primaryId === this.viewerId && this.sharing) {
+      nextPrimaryId = this.viewerId;
+      nextViewingSelf = true;
+    } else if (primaryId && desiredRemoteSet.has(primaryId)) {
+      nextPrimaryId = primaryId;
+    } else if (desiredRemoteIds.length > 0) {
+      nextPrimaryId = desiredRemoteIds[0];
+    } else if (selfRequested) {
+      nextPrimaryId = this.viewerId;
+      nextViewingSelf = true;
+    }
+
+    this.primaryStreamId = nextPrimaryId;
+    this.viewingSelfPreview = nextViewingSelf;
+
+    // Stop & remove subscribers no longer in desiredRemoteSet
+    for (const existingId of Array.from(this.subscribers.keys())) {
+      if (!desiredRemoteSet.has(existingId)) {
+        this.teardownSubscriber(existingId, true);
+      }
+    }
+
+    // Preserve live subscribers; revive failed/closed; add new ones
+    for (const streamerId of desiredRemoteIds) {
+      const info = this.activeStreams.get(streamerId);
+      if (!info) continue;
+      const existing = this.subscribers.get(streamerId);
+      if (existing) {
+        const state = existing.getConnectionState();
+        if (state === "failed" || state === "closed" || state === "idle") {
+          existing.watch(streamerId, info.nickname);
+        }
+      } else {
+        const sub = this.createSubscriberFor(streamerId);
+        this.subscribers.set(streamerId, sub);
+        sub.watch(streamerId, info.nickname);
+      }
+    }
+
+    this.syncPrimaryCallbacks();
+    this.emitActiveStreamsChange();
   }
 
   async join(signalingUrl: string, roomCode: string, nickname: string): Promise<void> {
@@ -126,6 +339,7 @@ export class ViewerManager {
       this.viewerToken = joined.viewerToken;
       this.sharing = false;
       this.viewingSelfPreview = false;
+      this.primaryStreamId = null;
       this.publisher.setSelfId(joined.viewerId);
 
       this.syncActiveStreams(joined.activeStreams);
@@ -182,23 +396,22 @@ export class ViewerManager {
     if (!this.active) return;
     if (streamerId === this.viewerId) {
       if (!this.sharing) return;
-      this.subscriber.stopWatching(true);
-      this.viewingSelfPreview = true;
-      this.callbacks.onBanner(null);
-      this.emitActiveStreamsChange();
+      this.setWatchedStreams([streamerId], streamerId);
       return;
     }
 
-    const info = this.activeStreams.get(streamerId);
-    if (!info) return;
-    this.viewingSelfPreview = false;
-    this.subscriber.watch(streamerId, info.nickname);
-    this.emitActiveStreamsChange();
+    if (!this.activeStreams.has(streamerId)) return;
+    this.setWatchedStreams([streamerId], streamerId);
   }
 
   stopWatching(notifyServer = true): void {
     this.viewingSelfPreview = false;
-    this.subscriber.stopWatching(notifyServer);
+    this.primaryStreamId = null;
+    for (const streamerId of Array.from(this.subscribers.keys())) {
+      this.teardownSubscriber(streamerId, notifyServer);
+    }
+    this.callbacks.onStream(null);
+    this.callbacks.onRemotePausedChange?.(false);
     this.emitActiveStreamsChange();
   }
 
@@ -247,16 +460,26 @@ export class ViewerManager {
     this.activeStreams.delete(this.viewerId);
     this.callbacks.onLocalPreviewChange?.(null, false);
 
-    if (this.viewingSelfPreview) {
+    if (this.viewingSelfPreview || this.primaryStreamId === this.viewerId) {
       this.viewingSelfPreview = false;
+      if (this.primaryStreamId === this.viewerId) {
+        this.primaryStreamId = null;
+      }
+      const firstSub = this.subscribers.keys().next();
+      if (!firstSub.done) {
+        this.primaryStreamId = firstSub.value;
+        this.syncPrimaryCallbacks();
+        this.emitActiveStreamsChange();
+        return;
+      }
       const other = Array.from(this.activeStreams.values()).find(
         (s) => s.streamerId !== this.viewerId
       );
       if (other) {
-        this.subscriber.watch(other.streamerId, other.nickname);
-      } else {
-        this.callbacks.onBanner("Waiting for someone to share their screen...");
+        this.watchStream(other.streamerId);
+        return;
       }
+      this.callbacks.onBanner("Waiting for someone to share their screen...");
     }
 
     this.emitActiveStreamsChange();
@@ -364,14 +587,39 @@ export class ViewerManager {
             // Ignore
           }
         }
-        const watched = this.subscriber.getWatchedStreamerId();
-        if (watched && !this.activeStreams.has(watched)) {
-          this.subscriber.stopWatching(false);
+        for (const [streamerId, sub] of Array.from(this.subscribers.entries())) {
+          const info = this.activeStreams.get(streamerId);
+          if (!info) {
+            this.teardownSubscriber(streamerId, false);
+            if (this.primaryStreamId === streamerId) {
+              this.primaryStreamId = null;
+            }
+          } else {
+            const state = sub.getConnectionState();
+            if (state === "new" && !this.streams.has(streamerId)) {
+              sub.stopWatching(false);
+              sub.watch(streamerId, info.nickname);
+            } else if (state === "failed" || state === "closed" || state === "idle") {
+              sub.watch(streamerId, info.nickname);
+            }
+          }
+        }
+        if (this.subscribers.size === 0 && !this.viewingSelfPreview) {
+          this.primaryStreamId = null;
+          this.callbacks.onStream(null);
+          this.callbacks.onRemotePausedChange?.(false);
           this.callbacks.onBanner(
             this.activeStreams.size > 0
               ? "Stream ended — pick another live stream above."
               : "Waiting for someone to share their screen..."
           );
+        } else if (
+          !this.viewingSelfPreview &&
+          (!this.primaryStreamId || !this.subscribers.has(this.primaryStreamId))
+        ) {
+          const first = this.subscribers.keys().next();
+          this.primaryStreamId = first.done ? null : first.value;
+          this.syncPrimaryCallbacks();
         }
         this.emitActiveStreamsChange();
         break;
@@ -383,24 +631,36 @@ export class ViewerManager {
           nickname: msg.nickname,
         });
         if (
-          !this.subscriber.getWatchedStreamerId() &&
+          this.subscribers.size === 0 &&
           !this.viewingSelfPreview &&
           msg.streamerId !== this.viewerId
         ) {
-          this.subscriber.watch(msg.streamerId, msg.nickname);
+          this.watchStream(msg.streamerId);
+        } else {
+          this.emitActiveStreamsChange();
         }
-        this.emitActiveStreamsChange();
         break;
 
       case "stream_stopped":
         this.activeStreams.delete(msg.streamerId);
-        if (this.subscriber.getWatchedStreamerId() === msg.streamerId) {
-          this.subscriber.stopWatching(false);
+        if (this.subscribers.has(msg.streamerId)) {
+          this.teardownSubscriber(msg.streamerId, false);
+        }
+        if (this.primaryStreamId === msg.streamerId) {
+          this.primaryStreamId = null;
+          this.callbacks.onStream(null);
+          this.callbacks.onRemotePausedChange?.(false);
+        }
+        if (this.subscribers.size === 0 && !this.viewingSelfPreview) {
           this.callbacks.onBanner(
             this.activeStreams.size > 0
               ? "Stream ended — pick another live stream above."
               : "Waiting for someone to share their screen..."
           );
+        } else if (!this.viewingSelfPreview && !this.primaryStreamId) {
+          const first = this.subscribers.keys().next();
+          this.primaryStreamId = first.done ? null : first.value;
+          this.syncPrimaryCallbacks();
         }
         this.emitActiveStreamsChange();
         break;
@@ -421,8 +681,11 @@ export class ViewerManager {
         const streamId = msg.streamId || "host";
         if (streamId === this.viewerId && this.sharing) {
           void this.publisher.handleSignal(msg.fromId, msg.payload);
-        } else if (streamId === this.subscriber.getWatchedStreamerId()) {
-          void this.subscriber.handleSignal(msg.fromId, msg.payload);
+        } else {
+          const sub = this.subscribers.get(streamId);
+          if (sub) {
+            void sub.handleSignal(msg.fromId, msg.payload);
+          }
         }
         break;
       }
@@ -449,12 +712,21 @@ export class ViewerManager {
     this.reconnecting = false;
     this.sharing = false;
     this.viewingSelfPreview = false;
+    this.primaryStreamId = null;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
 
-    this.subscriber.stopWatching(false);
+    const subs = Array.from(this.subscribers.values());
+    this.subscribers.clear();
+    this.streams.clear();
+    this.pausedStreams.clear();
+    this.streamBanners.clear();
+    for (const sub of subs) {
+      sub.stopWatching(false);
+    }
+
     this.callbacks.onLocalPreviewChange?.(null, false);
     this.signaling.close();
     this.activeStreams.clear();

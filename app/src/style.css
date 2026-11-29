@@ -904,6 +904,16 @@ body {
   background: #fff;
 }
 
+.stream-pill.in-grid:not(.active) {
+  background: rgba(88, 101, 242, 0.16);
+  border-color: rgba(88, 101, 242, 0.55);
+  color: #dce1ff;
+}
+
+.stream-pill.in-grid:not(.active) .stream-pill-dot {
+  background: #7c89ff;
+}
+
 .streams-bar-actions {
   display: flex;
   align-items: center;
@@ -994,7 +1004,206 @@ body {
 .controls-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+/* Split-Screen & 2x2 Grid View */
+#viewer-video-wrap.is-grid-mode {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+#viewer-video-wrap.is-grid-mode > .viewer-controls {
+  position: static;
+  flex-shrink: 0;
+  background: rgba(15, 17, 22, 0.96);
+  border-top: 1px solid var(--border);
+  padding: 8px 12px;
+}
+
+.viewer-grid {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  background: #06070a;
+}
+
+.viewer-grid.layout-single {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+
+.viewer-grid.layout-split {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: 1fr;
+}
+
+.viewer-grid.layout-quad {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.viewer-grid-tile {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.viewer-grid-tile.is-primary {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(88, 101, 242, 0.45);
+}
+
+.viewer-grid-tile > video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  display: block;
+}
+
+.grid-tile-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: linear-gradient(rgba(6, 7, 10, 0.82), transparent);
+  pointer-events: none;
+}
+
+.grid-tile-top button {
+  pointer-events: auto;
+}
+
+.grid-tile-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 75%;
+}
+
+.grid-tile-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: rgba(218, 55, 60, 0.9);
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.grid-tile-badge.is-paused {
+  background: rgba(217, 155, 30, 0.92);
+  color: #111318;
+}
+
+.grid-tile-badge.is-self {
+  background: rgba(35, 165, 90, 0.9);
+  color: #fff;
+}
+
+.grid-tile-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grid-tile-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: linear-gradient(transparent, rgba(6, 7, 10, 0.9));
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.viewer-grid-tile:hover .grid-tile-controls,
+.viewer-grid-tile:focus-within .grid-tile-controls {
+  opacity: 1;
+}
+
+.grid-tile-audio {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.grid-tile-audio .volume-slider {
+  width: 76px;
+}
+
+.viewer-grid-tile .paused-overlay {
+  padding: 12px;
+}
+
+.viewer-grid-tile .paused-overlay-card {
+  gap: 6px;
+  padding: 12px 16px;
+  max-width: 240px;
+  border-radius: 10px;
+}
+
+.viewer-grid-tile .paused-overlay-icon {
+  width: 34px;
+  height: 34px;
+}
+
+.viewer-grid-tile .paused-overlay-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.viewer-grid-tile .paused-overlay-title {
+  font-size: 14px;
+}
+
+.viewer-grid-tile .paused-overlay-sub {
+  font-size: 11px;
+}
+
+.viewer-grid-tile .center-banner {
+  font-size: 13px;
+  padding: 12px;
+}
+
+.viewer-grid-tile .unmute-overlay {
+  top: 42px;
+  padding: 6px 13px;
+  font-size: 12px;
 }
 
 .volume-slider {
@@ -1264,6 +1473,7 @@ body.mini-player #viewer-streams-bar,
 body.mini-player #viewer-join,
 body.mini-player #view-host,
 body.mini-player #viewer-video-wrap > .viewer-controls,
+body.mini-player #viewer-grid,
 body.mini-player #stats-hud,
 body.mini-player .modal-backdrop {
   display: none !important;

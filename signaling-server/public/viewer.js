@@ -31,6 +31,8 @@ const viewerBanner = el("viewer-banner");
 const viewerBannerText = el("viewer-banner-text");
 const btnUnmuteOverlay = el("btn-unmute-overlay");
 const viewerRoomBadge = el("viewer-room-badge");
+const btnViewerCopyCode = el("btn-viewer-copy-code");
+const btnViewerCopyLink = el("btn-viewer-copy-link");
 const btnViewerMute = el("btn-viewer-mute");
 const viewerVolume = el("viewer-volume");
 const btnToggleStats = el("btn-toggle-stats");
@@ -267,6 +269,7 @@ class WebViewer {
       });
 
       showError(null);
+      resetCopyButtons();
       btnUnmuteOverlay.classList.add("hidden");
       viewerRoomBadge.textContent = `${joined.hostNickname} · ${joined.code}`;
       viewerJoin.classList.add("hidden");
@@ -282,6 +285,7 @@ class WebViewer {
       }
     } catch (err) {
       this.cleanup();
+      resetCopyButtons();
       throw err;
     }
   }
@@ -456,6 +460,7 @@ class WebViewer {
       }
     }
     this.cleanup();
+    resetCopyButtons();
 
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
@@ -750,6 +755,77 @@ function setBanner(text) {
 }
 
 const viewer = new WebViewer();
+
+let copyCodeTimer = null;
+let copyLinkTimer = null;
+
+function resetCopyButtons() {
+  if (copyCodeTimer !== null) {
+    window.clearTimeout(copyCodeTimer);
+    copyCodeTimer = null;
+  }
+  if (copyLinkTimer !== null) {
+    window.clearTimeout(copyLinkTimer);
+    copyLinkTimer = null;
+  }
+  btnViewerCopyCode.textContent = "Copy Code";
+  btnViewerCopyLink.textContent = "Copy Link";
+}
+
+btnViewerCopyCode.addEventListener("click", async () => {
+  const code = viewer.roomCode;
+  if (!code) return;
+  if (copyCodeTimer !== null) {
+    window.clearTimeout(copyCodeTimer);
+    copyCodeTimer = null;
+  }
+  try {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+      throw new Error("Clipboard unavailable");
+    }
+    await navigator.clipboard.writeText(code);
+    if (!viewer.active || viewer.roomCode !== code) return;
+    btnViewerCopyCode.textContent = "Copied!";
+  } catch {
+    if (!viewer.active || viewer.roomCode !== code) return;
+    btnViewerCopyCode.textContent = "Copy Failed";
+  }
+  if (copyCodeTimer !== null) {
+    window.clearTimeout(copyCodeTimer);
+  }
+  copyCodeTimer = window.setTimeout(() => {
+    copyCodeTimer = null;
+    btnViewerCopyCode.textContent = "Copy Code";
+  }, 1500);
+});
+
+btnViewerCopyLink.addEventListener("click", async () => {
+  const code = viewer.roomCode;
+  if (!code) return;
+  if (copyLinkTimer !== null) {
+    window.clearTimeout(copyLinkTimer);
+    copyLinkTimer = null;
+  }
+  const url = `${window.location.origin}/join/${encodeURIComponent(code)}`;
+  try {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+      throw new Error("Clipboard unavailable");
+    }
+    await navigator.clipboard.writeText(url);
+    if (!viewer.active || viewer.roomCode !== code) return;
+    btnViewerCopyLink.textContent = "Copied!";
+  } catch {
+    if (!viewer.active || viewer.roomCode !== code) return;
+    btnViewerCopyLink.textContent = "Copy Failed";
+  }
+  if (copyLinkTimer !== null) {
+    window.clearTimeout(copyLinkTimer);
+  }
+  copyLinkTimer = window.setTimeout(() => {
+    copyLinkTimer = null;
+    btnViewerCopyLink.textContent = "Copy Link";
+  }, 1500);
+});
 
 // Restore saved nickname
 const savedNick = sanitizeNickname(window.localStorage.getItem(NICKNAME_KEY));
