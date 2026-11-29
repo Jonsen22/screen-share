@@ -2,6 +2,13 @@
 
 All notable changes to **screen-share** are documented in this file.
 
+## [v2.4.0] - 2026-11-29
+
+### Added
+- **Privacy Pause ("BRB" Mode):** Instantly blank outbound video and silence stream audio without disconnecting viewers — displays a clean *Stream Paused* overlay on the Host preview, Desktop Viewer (including Mini Player), and Watch-Only Web App, while keeping Privacy Pause and manual audio mute independent.
+- **Native Windows System Tray:** Run `screen-share` cleanly in the system tray with dynamic live status tooltips, quick actions (**Show/Hide**, **Pause/Resume Stream**, **Mute/Unmute Audio**, **Copy Room Code**, **Stop Sharing**, **Quit**), smart close-to-tray while live, and a **Hide to Tray** button.
+- **Customizable Win32 Global Hotkeys:** Control your stream even from inside fullscreen games (`Ctrl+Shift+P` Privacy Pause, `Ctrl+Shift+M` Mute Stream Audio, `Ctrl+Shift+S` Stop Sharing), with click-to-record rebinding and non-fatal conflict warnings in the new **Settings** modal.
+
 ## [v2.3.0] - 2026-11-25
 
 ### Added
