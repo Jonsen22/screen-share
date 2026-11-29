@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
 import changelogRaw from "../../CHANGELOG.md?raw";
 import {
@@ -9,6 +10,16 @@ import {
   isTauriRuntime,
   listAudioApps,
 } from "./audio/app-audio";
+import {
+  DEFAULT_HOTKEYS,
+  getCollisionMessages,
+  hasHotkeyCollision,
+  HOTKEY_ACTION_LABELS,
+  HotkeyBindings,
+  HotkeyStatusMap,
+  keyboardEventToShortcut,
+  normalizeStoredHotkeys,
+} from "./hotkeys";
 import { MiniPlayerController } from "./mini-player";
 import {
   getNextCorner,
@@ -44,6 +55,8 @@ const ONBOARDING_STORAGE_KEY = "screen-share.onboarding-seen";
 const DISMISSED_UPDATE_KEY = "screen-share.dismissed-update";
 const LAST_SEEN_VERSION_KEY = "screen-share.last-seen-version";
 const DISCORD_WEBHOOK_STORAGE_KEY = "screen-share.discord-webhook";
+const HOTKEYS_STORAGE_KEY = "screen-share.hotkeys";
+const MINIMIZE_TO_TRAY_STORAGE_KEY = "screen-share.minimize-to-tray";
 const DEFAULT_SIGNALING_URL =
   normalizeSignalingUrl(import.meta.env.VITE_SIGNALING_URL ?? "") ||
   "wss://screen-share-wfrh.onrender.com";
@@ -70,6 +83,8 @@ const nicknameInput = el<HTMLInputElement>("nickname-input");
 const nicknameError = el<HTMLElement>("nickname-error");
 const btnNicknameCancel = el<HTMLButtonElement>("btn-nickname-cancel");
 const btnAppVersion = el<HTMLButtonElement>("btn-app-version");
+const btnOpenSettings = el<HTMLButtonElement>("btn-open-settings");
+const settingsWarningDot = el<HTMLElement>("settings-warning-dot");
 const btnOpenIntro = el<HTMLButtonElement>("btn-open-intro");
 const introModal = el<HTMLElement>("intro-modal");
 const introAppVersion = el<HTMLButtonElement>("intro-app-version");
@@ -124,6 +139,16 @@ const btnBanCancel = el<HTMLButtonElement>("btn-ban-cancel");
 const btnBanConfirm = el<HTMLButtonElement>("btn-ban-confirm");
 const btnHostMonitor = el<HTMLButtonElement>("btn-host-monitor");
 const btnHostMute = el<HTMLButtonElement>("btn-host-mute");
+const btnHostPause = el<HTMLButtonElement>("btn-host-pause");
+const hostPauseLabel = el<HTMLElement>("host-pause-label");
+const hostPauseHint = el<HTMLElement>("host-pause-hint");
+const hostHotkeyWarning = el<HTMLButtonElement>("host-hotkey-warning");
+const btnHostHideTray = el<HTMLButtonElement>("btn-host-hide-tray");
+const hostLivePill = el<HTMLElement>("host-live-pill");
+const hostLivePillText = el<HTMLElement>("host-live-pill-text");
+const hostPausedOverlay = el<HTMLElement>("host-paused-overlay");
+const hostRemotePausedOverlay = el<HTMLElement>("host-remote-paused-overlay");
+const btnHostResumeOverlay = el<HTMLButtonElement>("btn-host-resume-overlay");
 const hostPreview = el<HTMLVideoElement>("host-preview");
 const hostRemoteVideo = el<HTMLVideoElement>("host-remote-video");
 const hostRemoteBanner = el<HTMLElement>("host-remote-banner");
@@ -154,12 +179,18 @@ const btnJoinRoom = el<HTMLButtonElement>("btn-join-room");
 const viewerError = el<HTMLElement>("viewer-error");
 const viewerStreamsList = el<HTMLElement>("viewer-streams-list");
 const viewerShareControls = el<HTMLElement>("viewer-share-controls");
+const viewerSharingPill = el<HTMLElement>("viewer-sharing-pill");
+const viewerSharingPillText = el<HTMLElement>("viewer-sharing-pill-text");
+const btnViewerSharePause = el<HTMLButtonElement>("btn-viewer-share-pause");
 const btnViewerShare = el<HTMLButtonElement>("btn-viewer-share");
 const btnViewerSwitchScreen = el<HTMLButtonElement>("btn-viewer-switch-screen");
 const btnViewerShareMute = el<HTMLButtonElement>("btn-viewer-share-mute");
 const viewerVideoWrap = el<HTMLElement>("viewer-video-wrap");
 const viewerVideo = el<HTMLVideoElement>("viewer-video");
 const viewerLocalPreview = el<HTMLVideoElement>("viewer-local-preview");
+const viewerPausedOverlay = el<HTMLElement>("viewer-paused-overlay");
+const viewerPausedSub = el<HTMLElement>("viewer-paused-sub");
+const btnViewerResumeOverlay = el<HTMLButtonElement>("btn-viewer-resume-overlay");
 const viewerBanner = el<HTMLElement>("viewer-banner");
 const viewerBannerText = el<HTMLElement>("viewer-banner-text");
 const btnUnmuteOverlay = el<HTMLButtonElement>("btn-unmute-overlay");
@@ -190,6 +221,22 @@ const costreamError = el<HTMLElement>("costream-error");
 const btnCostreamCancel = el<HTMLButtonElement>("btn-costream-cancel");
 const btnCostreamStart = el<HTMLButtonElement>("btn-costream-start");
 
+// Settings modal elements (Hotkeys & System Tray)
+const settingsModal = el<HTMLElement>("settings-modal");
+const btnHotkeysReset = el<HTMLButtonElement>("btn-hotkeys-reset");
+const btnHotkeyPause = el<HTMLButtonElement>("btn-hotkey-pause");
+const btnHotkeyPauseClear = el<HTMLButtonElement>("btn-hotkey-pause-clear");
+const hotkeyStatusPause = el<HTMLElement>("hotkey-status-pause");
+const btnHotkeyMute = el<HTMLButtonElement>("btn-hotkey-mute");
+const btnHotkeyMuteClear = el<HTMLButtonElement>("btn-hotkey-mute-clear");
+const hotkeyStatusMute = el<HTMLElement>("hotkey-status-mute");
+const btnHotkeyStop = el<HTMLButtonElement>("btn-hotkey-stop");
+const btnHotkeyStopClear = el<HTMLButtonElement>("btn-hotkey-stop-clear");
+const hotkeyStatusStop = el<HTMLElement>("hotkey-status-stop");
+const prefMinimizeToTray = el<HTMLInputElement>("pref-minimize-to-tray");
+const settingsError = el<HTMLElement>("settings-error");
+const btnSettingsClose = el<HTMLButtonElement>("btn-settings-close");
+
 const statRes = el<HTMLElement>("stat-res");
 const statFps = el<HTMLElement>("stat-fps");
 const statBitrate = el<HTMLElement>("stat-bitrate");
@@ -219,6 +266,25 @@ let isUpdating = false;
 let updateConfirmTimer: number | null = null;
 let awaitingActiveSessionConfirm = false;
 let lastNonZeroViewerVolume = 1;
+let hostRemotePaused = false;
+let viewerRemotePaused = false;
+let recordingHotkeyKey: keyof HotkeyBindings | null = null;
+let lastHotkeyStatus: HotkeyStatusMap | null = null;
+let minimizeToTrayOnClose =
+  window.localStorage.getItem(MINIMIZE_TO_TRAY_STORAGE_KEY) === "1";
+
+function loadStoredHotkeys(): HotkeyBindings {
+  try {
+    const raw = window.localStorage.getItem(HOTKEYS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_HOTKEYS };
+    return normalizeStoredHotkeys(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_HOTKEYS };
+  }
+}
+
+let currentHotkeys: HotkeyBindings = loadStoredHotkeys();
+prefMinimizeToTray.checked = minimizeToTrayOnClose;
 
 function setDisplayedAppVersion(version: string): void {
   const normalized = normalizeVersion(version);
@@ -1038,6 +1104,7 @@ function renderHostStreamsBar(
     hostRemoteVideo.classList.remove("hidden");
     hostRemoteControls.classList.remove("hidden");
   }
+  syncHostStageOverlays();
 }
 
 btnHostBackPreview.addEventListener("click", () => {
@@ -1086,6 +1153,8 @@ const hostManager = new HostManager({
 
     hostSetup.classList.add("hidden");
     hostLive.classList.remove("hidden");
+    hostRemotePaused = false;
+    syncAllLiveControlsAndTray();
     startMeterLoop();
   },
 
@@ -1128,6 +1197,11 @@ const hostManager = new HostManager({
     }
   },
 
+  onRemotePausedChange(paused) {
+    hostRemotePaused = paused;
+    syncHostStageOverlays();
+  },
+
   onSignalingStatus(status) {
     if (status === "reconnecting") {
       hostStatusText.textContent = "Reconnecting signaling (stream still live)...";
@@ -1137,6 +1211,7 @@ const hostManager = new HostManager({
   onEnded(reason) {
     isHosting = false;
     currentRoomCode = "";
+    hostRemotePaused = false;
     closeBanModal();
     stopMeterLoop();
     setTabsLocked(false);
@@ -1146,6 +1221,8 @@ const hostManager = new HostManager({
     hostRemoteVideo.classList.add("hidden");
     hostRemoteControls.classList.add("hidden");
     hostRemoteBanner.classList.add("hidden");
+    hostPausedOverlay.classList.add("hidden");
+    hostRemotePausedOverlay.classList.add("hidden");
     hostPreview.classList.remove("hidden");
     hostLive.classList.add("hidden");
     hostSetup.classList.remove("hidden");
@@ -1153,6 +1230,7 @@ const hostManager = new HostManager({
     btnStartShare.textContent = "Pick Screen & Start Sharing";
     btnSwitchScreen.disabled = false;
     btnSwitchScreen.textContent = "Change Screen / Window";
+    syncAllLiveControlsAndTray();
 
     if (reason) {
       showAlert(hostError, reason);
@@ -1367,10 +1445,27 @@ btnHostMonitor.addEventListener("click", () => {
 });
 
 btnHostMute.addEventListener("click", () => {
-  const nextMuted = !hostManager.isAudioMuted();
-  hostManager.setAudioMuted(nextMuted);
-  btnHostMute.textContent = nextMuted ? "Unmute Audio" : "Mute Audio";
-  btnHostMute.classList.toggle("btn-active", nextMuted);
+  handleToggleStreamAudioMute();
+});
+
+btnHostPause.addEventListener("click", () => {
+  handleTogglePrivacyPause();
+});
+
+btnHostResumeOverlay.addEventListener("click", () => {
+  if (isHosting && hostManager.isPaused()) {
+    handleTogglePrivacyPause();
+  }
+});
+
+btnHostHideTray.addEventListener("click", () => {
+  if (isTauriRuntime()) {
+    void invoke("hide_to_tray").catch(() => {});
+  }
+});
+
+hostHotkeyWarning.addEventListener("click", () => {
+  openSettingsModal();
 });
 
 let viewerJoinedCode = "";
@@ -1445,11 +1540,18 @@ btnViewerSwitchScreen.addEventListener("click", async () => {
   }
 });
 
+btnViewerSharePause.addEventListener("click", () => {
+  handleTogglePrivacyPause();
+});
+
+btnViewerResumeOverlay.addEventListener("click", () => {
+  if (isWatching && viewerManager.isSharing() && viewerManager.isSharedPaused()) {
+    handleTogglePrivacyPause();
+  }
+});
+
 btnViewerShareMute.addEventListener("click", () => {
-  const nextMuted = !viewerManager.isSharedAudioMuted();
-  viewerManager.setSharedAudioMuted(nextMuted);
-  btnViewerShareMute.textContent = nextMuted ? "Unmute Shared Audio" : "Mute Shared Audio";
-  btnViewerShareMute.classList.toggle("btn-active", nextMuted);
+  handleToggleStreamAudioMute();
 });
 
 function renderViewerStreamsBar(
@@ -1509,6 +1611,7 @@ function renderViewerStreamsBar(
     btnMiniMute.disabled = false;
     miniVolume.disabled = false;
   }
+  syncViewerStagePausedOverlay();
 }
 
 function syncViewerAudioUi(): void {
@@ -1572,8 +1675,10 @@ const viewerManager = new ViewerManager({
     btnMiniMute.disabled = false;
     miniVolume.disabled = false;
     syncViewerAudioUi();
+    viewerRemotePaused = false;
     viewerJoin.classList.add("hidden");
     viewerStage.classList.remove("hidden");
+    syncAllLiveControlsAndTray();
   },
 
   onStream(stream) {
@@ -1615,6 +1720,7 @@ const viewerManager = new ViewerManager({
       btnViewerShareMute.textContent = "Mute Shared Audio";
       btnViewerShareMute.classList.remove("btn-active");
     }
+    syncAllLiveControlsAndTray();
   },
 
   onActiveStreamsChange(streams, watchedStreamerId, selfId) {
@@ -1628,6 +1734,11 @@ const viewerManager = new ViewerManager({
       viewerBannerText.textContent = text;
       viewerBanner.classList.remove("hidden");
     }
+  },
+
+  onRemotePausedChange(paused) {
+    viewerRemotePaused = paused;
+    syncViewerStagePausedOverlay();
   },
 
   onStats(stats) {
@@ -1649,6 +1760,7 @@ const viewerManager = new ViewerManager({
   onEnded(reason) {
     isWatching = false;
     viewerJoinedCode = "";
+    viewerRemotePaused = false;
     void miniPlayer.exit();
     closeCostreamModal();
     setTabsLocked(false);
@@ -1661,6 +1773,8 @@ const viewerManager = new ViewerManager({
     viewerLocalPreview.classList.add("hidden");
     viewerVideo.classList.remove("hidden");
     viewerShareControls.classList.add("hidden");
+    viewerPausedOverlay.classList.add("hidden");
+    btnViewerResumeOverlay.classList.add("hidden");
     btnViewerShare.textContent = "Share My Screen";
     btnViewerShare.classList.remove("btn-danger");
     btnViewerShare.classList.add("btn-primary");
@@ -1671,6 +1785,7 @@ const viewerManager = new ViewerManager({
     viewerJoin.classList.remove("hidden");
     btnJoinRoom.disabled = false;
     btnJoinRoom.textContent = "Join Stream";
+    syncAllLiveControlsAndTray();
 
     if (reason) {
       showAlert(viewerError, reason);
@@ -1800,7 +1915,295 @@ function isTypingElement(target: EventTarget | null, allowRange: boolean): boole
   return false;
 }
 
+function syncHostStageOverlays(): void {
+  const watchingRemote = Boolean(hostManager.getWatchedStreamerId());
+  const selfPaused = isHosting && hostManager.isPaused();
+  hostPausedOverlay.classList.toggle("hidden", !selfPaused || watchingRemote);
+  hostRemotePausedOverlay.classList.toggle("hidden", !isHosting || !watchingRemote || !hostRemotePaused);
+}
+
+function syncViewerStagePausedOverlay(): void {
+  const viewingSelf =
+    isWatching &&
+    viewerManager.isSharing() &&
+    viewerManager.getWatchedStreamerId() === viewerManager.getSelfId();
+
+  if (viewingSelf) {
+    const selfPaused = viewerManager.isSharedPaused();
+    viewerPausedSub.textContent =
+      "Your stream is paused — video & audio are muted for privacy.";
+    viewerPausedOverlay.classList.toggle("hidden", !selfPaused);
+    btnViewerResumeOverlay.classList.toggle("hidden", !selfPaused);
+  } else {
+    viewerPausedSub.textContent = "Host will be right back.";
+    viewerPausedOverlay.classList.toggle("hidden", !isWatching || !viewerRemotePaused);
+    btnViewerResumeOverlay.classList.add("hidden");
+  }
+}
+
+function syncTrayState(): void {
+  if (!isTauriRuntime()) return;
+  let streaming = false;
+  let paused = false;
+  let audioMuted = false;
+  let roomCode: string | null = null;
+
+  if (isHosting) {
+    streaming = true;
+    paused = hostManager.isPaused();
+    audioMuted = hostManager.isAudioMuted();
+    roomCode = currentRoomCode || null;
+  } else if (isWatching && viewerManager.isSharing()) {
+    streaming = true;
+    paused = viewerManager.isSharedPaused();
+    audioMuted = viewerManager.isSharedAudioMuted();
+    roomCode = viewerJoinedCode || null;
+  } else if (isWatching) {
+    roomCode = viewerJoinedCode || null;
+  }
+
+  void invoke("sync_tray_state", {
+    trayState: {
+      streaming,
+      watching: isWatching,
+      paused,
+      audioMuted,
+      roomCode,
+      minimizeToTrayOnClose,
+    },
+  }).catch(() => {});
+}
+
+function syncAllLiveControlsAndTray(): void {
+  const hostPaused = isHosting && hostManager.isPaused();
+  const hostMuted = isHosting && hostManager.isAudioMuted();
+
+  hostPauseLabel.textContent = hostPaused ? "Resume Stream" : "Pause Stream";
+  hostPauseHint.textContent = currentHotkeys.togglePause || "Unbound";
+  btnHostPause.classList.toggle("btn-warning-active", hostPaused);
+  btnHostPause.classList.toggle("btn-secondary", !hostPaused);
+  btnHostPause.setAttribute("aria-pressed", String(hostPaused));
+  hostLivePill.classList.toggle("is-paused", hostPaused);
+  hostLivePillText.textContent = hostPaused ? "PAUSED" : "LIVE";
+
+  btnHostMute.textContent = hostMuted ? "Unmute Audio" : "Mute Audio";
+  btnHostMute.classList.toggle("btn-active", hostMuted);
+
+  const coSharing = isWatching && viewerManager.isSharing();
+  const coPaused = coSharing && viewerManager.isSharedPaused();
+  const coMuted = coSharing && viewerManager.isSharedAudioMuted();
+
+  viewerSharingPill.classList.toggle("is-paused", coPaused);
+  viewerSharingPillText.textContent = coPaused ? "PAUSED" : "SHARING";
+  btnViewerSharePause.textContent = coPaused ? "Resume" : "Pause";
+  btnViewerSharePause.classList.toggle("btn-warning-active", coPaused);
+  btnViewerSharePause.classList.toggle("btn-secondary", !coPaused);
+  btnViewerSharePause.setAttribute("aria-pressed", String(coPaused));
+
+  btnViewerShareMute.textContent = coMuted ? "Unmute Shared Audio" : "Mute Shared Audio";
+  btnViewerShareMute.classList.toggle("btn-active", coMuted);
+
+  syncHostStageOverlays();
+  syncViewerStagePausedOverlay();
+  syncTrayState();
+}
+
+function handleTogglePrivacyPause(): void {
+  if (isHosting) {
+    hostManager.setPaused(!hostManager.isPaused());
+    syncAllLiveControlsAndTray();
+  } else if (isWatching && viewerManager.isSharing()) {
+    viewerManager.setSharedPaused(!viewerManager.isSharedPaused());
+    syncAllLiveControlsAndTray();
+  }
+}
+
+function handleToggleStreamAudioMute(): void {
+  if (isHosting) {
+    hostManager.setAudioMuted(!hostManager.isAudioMuted());
+    syncAllLiveControlsAndTray();
+  } else if (isWatching && viewerManager.isSharing()) {
+    viewerManager.setSharedAudioMuted(!viewerManager.isSharedAudioMuted());
+    syncAllLiveControlsAndTray();
+  }
+}
+
+function handleStopSharing(): void {
+  if (isHosting) {
+    void hostManager.stop();
+  } else if (isWatching && viewerManager.isSharing()) {
+    void viewerManager.stopSharing();
+  }
+}
+
+function renderHotkeySettingsUi(): void {
+  const rows: Array<{
+    key: keyof HotkeyBindings;
+    btn: HTMLButtonElement;
+    statusEl: HTMLElement;
+  }> = [
+    { key: "togglePause", btn: btnHotkeyPause, statusEl: hotkeyStatusPause },
+    { key: "toggleMute", btn: btnHotkeyMute, statusEl: hotkeyStatusMute },
+    { key: "stopSharing", btn: btnHotkeyStop, statusEl: hotkeyStatusStop },
+  ];
+
+  for (const row of rows) {
+    const isRec = recordingHotkeyKey === row.key;
+    const binding = currentHotkeys[row.key];
+    row.btn.classList.toggle("is-recording", isRec);
+    row.btn.textContent = isRec ? "Press keys..." : binding || "Disabled";
+
+    row.statusEl.classList.remove("is-ok", "is-error");
+    if (!isTauriRuntime()) {
+      row.statusEl.textContent = "Available in the Windows desktop app";
+      continue;
+    }
+
+    const st = lastHotkeyStatus ? lastHotkeyStatus[row.key] : null;
+    if (!binding) {
+      row.statusEl.textContent = "Disabled";
+    } else if (st && st.registered) {
+      row.statusEl.textContent = "Registered globally";
+      row.statusEl.classList.add("is-ok");
+    } else if (st && st.error) {
+      row.statusEl.textContent = st.error;
+      row.statusEl.classList.add("is-error");
+    } else {
+      row.statusEl.textContent = "Pending...";
+    }
+  }
+
+  hostPauseHint.textContent = currentHotkeys.togglePause || "Unbound";
+
+  const hasCollision = isTauriRuntime() && hasHotkeyCollision(lastHotkeyStatus);
+  settingsWarningDot.classList.toggle("hidden", !hasCollision);
+  hostHotkeyWarning.classList.toggle("hidden", !hasCollision);
+  if (hasCollision) {
+    const messages = getCollisionMessages(lastHotkeyStatus);
+    const tooltip = messages.join("\n");
+    btnOpenSettings.title = `Global Hotkey Conflict:\n${tooltip}`;
+    hostHotkeyWarning.title = tooltip;
+  } else {
+    btnOpenSettings.title = "Global Hotkeys & System Tray Settings";
+    hostHotkeyWarning.title = "";
+  }
+}
+
+async function applyHotkeysToBackend(next: HotkeyBindings): Promise<void> {
+  currentHotkeys = { ...next };
+  window.localStorage.setItem(HOTKEYS_STORAGE_KEY, JSON.stringify(currentHotkeys));
+  showAlert(settingsError, null);
+
+  if (!isTauriRuntime()) {
+    renderHotkeySettingsUi();
+    return;
+  }
+
+  try {
+    const status = await invoke<HotkeyStatusMap>("set_hotkeys", {
+      bindings: currentHotkeys,
+    });
+    lastHotkeyStatus = status;
+  } catch (err) {
+    showAlert(
+      settingsError,
+      `Could not apply global hotkeys: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  renderHotkeySettingsUi();
+}
+
+function openSettingsModal(): void {
+  void miniPlayer.exit();
+  recordingHotkeyKey = null;
+  showAlert(settingsError, null);
+  prefMinimizeToTray.checked = minimizeToTrayOnClose;
+  renderHotkeySettingsUi();
+  settingsModal.classList.remove("hidden");
+  window.requestAnimationFrame(() => btnSettingsClose.focus());
+}
+
+function closeSettingsModal(): void {
+  recordingHotkeyKey = null;
+  settingsModal.classList.add("hidden");
+  showAlert(settingsError, null);
+  renderHotkeySettingsUi();
+}
+
+function beginHotkeyRecording(key: keyof HotkeyBindings): void {
+  recordingHotkeyKey = recordingHotkeyKey === key ? null : key;
+  showAlert(settingsError, null);
+  renderHotkeySettingsUi();
+}
+
+btnOpenSettings.addEventListener("click", () => openSettingsModal());
+btnSettingsClose.addEventListener("click", () => closeSettingsModal());
+settingsModal.addEventListener("click", (e) => {
+  if (e.target === settingsModal) {
+    closeSettingsModal();
+  }
+});
+
+btnHotkeyPause.addEventListener("click", () => beginHotkeyRecording("togglePause"));
+btnHotkeyMute.addEventListener("click", () => beginHotkeyRecording("toggleMute"));
+btnHotkeyStop.addEventListener("click", () => beginHotkeyRecording("stopSharing"));
+
+btnHotkeyPauseClear.addEventListener("click", () => {
+  recordingHotkeyKey = null;
+  void applyHotkeysToBackend({ ...currentHotkeys, togglePause: "" });
+});
+btnHotkeyMuteClear.addEventListener("click", () => {
+  recordingHotkeyKey = null;
+  void applyHotkeysToBackend({ ...currentHotkeys, toggleMute: "" });
+});
+btnHotkeyStopClear.addEventListener("click", () => {
+  recordingHotkeyKey = null;
+  void applyHotkeysToBackend({ ...currentHotkeys, stopSharing: "" });
+});
+
+btnHotkeysReset.addEventListener("click", () => {
+  recordingHotkeyKey = null;
+  void applyHotkeysToBackend({ ...DEFAULT_HOTKEYS });
+});
+
+prefMinimizeToTray.addEventListener("change", () => {
+  minimizeToTrayOnClose = prefMinimizeToTray.checked;
+  window.localStorage.setItem(
+    MINIMIZE_TO_TRAY_STORAGE_KEY,
+    minimizeToTrayOnClose ? "1" : "0"
+  );
+  syncTrayState();
+});
+
+renderHotkeySettingsUi();
+
 window.addEventListener("keydown", (e) => {
+  if (recordingHotkeyKey !== null) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      recordingHotkeyKey = null;
+      showAlert(settingsError, null);
+      renderHotkeySettingsUi();
+      return;
+    }
+    const result = keyboardEventToShortcut(e);
+    if (result.ok) {
+      const targetKey = recordingHotkeyKey;
+      recordingHotkeyKey = null;
+      void applyHotkeysToBackend({ ...currentHotkeys, [targetKey]: result.shortcut });
+    } else if (!result.ignored) {
+      showAlert(settingsError, result.reason);
+    }
+    return;
+  }
+
+  if (!settingsModal.classList.contains("hidden")) {
+    if (e.key === "Escape") {
+      closeSettingsModal();
+    }
+    return;
+  }
   if (!costreamModal.classList.contains("hidden")) {
     if (e.key === "Escape") {
       closeCostreamModal();
@@ -1899,9 +2302,71 @@ async function triggerDeepLinkJoin(code: string): Promise<void> {
   viewerJoinForm.requestSubmit();
 }
 
-// Initial app enumeration & deep-link check (in Tauri desktop runtime)
+// Initial app enumeration, deep-link check, tray & global hotkeys (in Tauri desktop runtime)
 if (isTauriRuntime()) {
+  btnHostHideTray.classList.remove("hidden");
   void refreshAudioApps();
+  void applyHotkeysToBackend(currentHotkeys);
+  syncTrayState();
+
+  const payloadToHotkeyKey: Record<string, keyof HotkeyBindings> = {
+    toggle_pause: "togglePause",
+    toggle_mute: "toggleMute",
+    stop_sharing: "stopSharing",
+  };
+
+  void listen<string>("global-hotkey", (event) => {
+    if (recordingHotkeyKey !== null) {
+      const matchedKey = payloadToHotkeyKey[event.payload];
+      if (!matchedKey) return;
+      if (matchedKey === recordingHotkeyKey) {
+        recordingHotkeyKey = null;
+        showAlert(settingsError, null);
+        renderHotkeySettingsUi();
+      } else {
+        const assigned = currentHotkeys[matchedKey] || "That shortcut";
+        showAlert(
+          settingsError,
+          `${assigned} is already assigned to ${HOTKEY_ACTION_LABELS[matchedKey]}. Clear it first to reassign.`
+        );
+      }
+      return;
+    }
+    switch (event.payload) {
+      case "toggle_pause":
+        handleTogglePrivacyPause();
+        break;
+      case "toggle_mute":
+        handleToggleStreamAudioMute();
+        break;
+      case "stop_sharing":
+        handleStopSharing();
+        break;
+    }
+  }).catch(() => {});
+
+  void listen<string>("tray-action", (event) => {
+    switch (event.payload) {
+      case "toggle_pause":
+        handleTogglePrivacyPause();
+        break;
+      case "toggle_mute":
+        handleToggleStreamAudioMute();
+        break;
+      case "stop_sharing":
+        handleStopSharing();
+        break;
+      case "copy_room_code":
+        if (isHosting && currentRoomCode) {
+          btnCopyCode.textContent = "Copied!";
+          window.setTimeout(() => {
+            btnCopyCode.textContent = "Copy";
+          }, 1500);
+        }
+        break;
+    }
+  }).catch(() => {});
+
   void invoke<string | null>("take_pending_join_code")
     .then((code) => {
       if (code) {

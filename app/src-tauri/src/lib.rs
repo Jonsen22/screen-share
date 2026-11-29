@@ -1,17 +1,26 @@
 mod audio_capture;
 mod deep_link;
 mod discord;
+mod hotkeys;
+mod tray;
 mod windows_list;
 
 use audio_capture::{AudioCaptureManager, LoopbackMode};
+use hotkeys::{HotkeyBindingsInput, HotkeyManager, HotkeyStatusMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{Manager, State, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tray::{TrayController, TrayStateInput};
 use windows_list::{AudioAppInfo, DiscordProcessInfo};
 
 pub struct AppState {
     audio: Mutex<AudioCaptureManager>,
     pending_join_code: Mutex<Option<String>>,
+    pub(crate) tray: Mutex<Option<TrayController>>,
+    hotkeys: Mutex<Option<HotkeyManager>>,
+    last_hotkey_status: Mutex<Option<HotkeyStatusMap>>,
+    is_quitting: AtomicBool,
 }
 
 #[tauri::command]
@@ -143,17 +152,117 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+fn sync_tray_state(
+    app: AppHandle,
+    tray_state: TrayStateInput,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.tray.lock() {
+        if let Some(controller) = guard.as_mut() {
+            controller.update_state(&app, tray_state);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle) -> Result<(), String> {
+    tray::hide_main_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_hotkeys(
+    bindings: HotkeyBindingsInput,
+    state: State<'_, AppState>,
+) -> Result<HotkeyStatusMap, String> {
+    let status = {
+        let guard = state
+            .hotkeys
+            .lock()
+            .map_err(|_| "Hotkey manager lock poisoned".to_string())?;
+        let manager = guard
+            .as_ref()
+            .ok_or_else(|| "Hotkey manager is not initialized".to_string())?;
+        manager.set_hotkeys(bindings)?
+    };
+
+    if let Ok(mut last) = state.last_hotkey_status.lock() {
+        *last = Some(status.clone());
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn get_hotkey_status(state: State<'_, AppState>) -> Option<HotkeyStatusMap> {
+    state.last_hotkey_status.lock().ok()?.clone()
+}
+
+pub(crate) fn cleanup_all(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut audio) = state.audio.lock() {
+            audio.stop();
+        }
+        if let Ok(mut hotkeys) = state.hotkeys.lock() {
+            if let Some(manager) = hotkeys.take() {
+                manager.shutdown();
+            }
+        }
+        if let Ok(mut tray_guard) = state.tray.lock() {
+            *tray_guard = None;
+        }
+    }
+    let _ = app.remove_tray_by_id(tray::MAIN_TRAY_ID);
+}
+
+pub(crate) fn perform_clean_quit(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.is_quitting.store(true, Ordering::Release);
+    }
+    cleanup_all(app);
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     deep_link::register_protocol_handler();
     let initial_join_code = deep_link::parse_join_code_from_args();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             audio: Mutex::new(AudioCaptureManager::new()),
             pending_join_code: Mutex::new(initial_join_code),
+            tray: Mutex::new(None),
+            hotkeys: Mutex::new(None),
+            last_hotkey_status: Mutex::new(None),
+            is_quitting: AtomicBool::new(false),
+        })
+        .setup(|app| {
+            let state = app.state::<AppState>();
+            match tray::setup_tray(app) {
+                Ok(controller) => {
+                    if let Ok(mut guard) = state.tray.lock() {
+                        *guard = Some(controller);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[screen-share] tray setup warning: {err}");
+                }
+            }
+            match HotkeyManager::start(app.handle().clone()) {
+                Ok(manager) => {
+                    if let Ok(mut guard) = state.hotkeys.lock() {
+                        *guard = Some(manager);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[screen-share] hotkey manager warning: {err}");
+                }
+            }
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             list_audio_apps,
@@ -163,18 +272,50 @@ pub fn run() {
             take_pending_join_code,
             send_discord_webhook,
             open_external_url,
+            sync_tray_state,
+            hide_to_tray,
+            set_hotkeys,
+            get_hotkey_status,
         ])
-        .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                if let Some(state) = window.try_state::<AppState>() {
+                    if !state.is_quitting.load(Ordering::Acquire) {
+                        let should_minimize = state
+                            .tray
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|c| c.should_minimize_on_close()))
+                            .unwrap_or(false);
+                        if should_minimize {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            if let Ok(guard) = state.tray.lock() {
+                                if let Some(controller) = guard.as_ref() {
+                                    controller.apply_presentation(window.app_handle(), false);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::Destroyed => {
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Ok(mut manager) = state.audio.lock() {
                         manager.stop();
                     }
                 }
             }
+            _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("error while running screen-share application");
+        .build(tauri::generate_context!())
+        .expect("error while building screen-share application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            cleanup_all(app_handle);
+        }
+    });
 }
 
 #[cfg(test)]

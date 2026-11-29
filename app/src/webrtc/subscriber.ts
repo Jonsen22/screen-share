@@ -19,6 +19,7 @@ export interface ViewerStats {
 export interface StreamSubscriberCallbacks {
   onStream: (stream: MediaStream | null) => void;
   onBanner?: (text: string | null) => void;
+  onPausedChange?: (paused: boolean) => void;
   onStats?: (stats: ViewerStats) => void;
   onFailed?: (reason: string) => void;
 }
@@ -32,6 +33,7 @@ export class StreamSubscriber {
   private remoteSet = false;
   private statsTimer: number | null = null;
   private watchedStreamerId: string | null = null;
+  private remotePaused = false;
   private prevBytes = 0;
   private prevTimestamp = 0;
   private prevAudioBytes = 0;
@@ -44,6 +46,10 @@ export class StreamSubscriber {
 
   getWatchedStreamerId(): string | null {
     return this.watchedStreamerId;
+  }
+
+  isRemotePaused(): boolean {
+    return this.remotePaused;
   }
 
   watch(streamerId: string, streamerNickname?: string): void {
@@ -63,6 +69,8 @@ export class StreamSubscriber {
     this.remoteStream = new MediaStream();
     this.pendingIce = [];
     this.remoteSet = false;
+    this.remotePaused = false;
+    this.callbacks.onPausedChange?.(false);
     this.prevBytes = 0;
     this.prevTimestamp = 0;
     this.prevAudioBytes = 0;
@@ -154,6 +162,8 @@ export class StreamSubscriber {
     }
     this.pendingIce = [];
     this.remoteSet = false;
+    this.remotePaused = false;
+    this.callbacks.onPausedChange?.(false);
     this.prevBytes = 0;
     this.prevTimestamp = 0;
     this.prevAudioBytes = 0;
@@ -188,6 +198,9 @@ export class StreamSubscriber {
         } else {
           this.pendingIce.push(payload.candidate);
         }
+      } else if (payload.kind === "stream_paused") {
+        this.remotePaused = Boolean(payload.paused);
+        this.callbacks.onPausedChange?.(this.remotePaused);
       }
     } catch (err) {
       this.callbacks.onBanner?.(`WebRTC negotiation failed: ${String(err)}`);

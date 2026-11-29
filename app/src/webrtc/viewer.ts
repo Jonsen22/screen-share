@@ -16,6 +16,7 @@ export interface ViewerCallbacks {
     isSharing: boolean
   ) => void;
   onBanner: (text: string | null) => void;
+  onRemotePausedChange?: (paused: boolean) => void;
   onStats: (stats: ViewerStats) => void;
   onEnded: (reason?: string) => void;
   onShareError?: (message: string) => void;
@@ -44,6 +45,7 @@ export class ViewerManager {
     this.subscriber = new StreamSubscriber(this.signaling, {
       onStream: (stream) => this.callbacks.onStream(stream),
       onBanner: (text) => this.callbacks.onBanner(text),
+      onPausedChange: (paused) => this.callbacks.onRemotePausedChange?.(paused),
       onStats: (stats) => this.callbacks.onStats(stats),
     });
 
@@ -263,6 +265,14 @@ export class ViewerManager {
   async switchSharedScreen(): Promise<boolean> {
     if (!this.active || !this.sharing) return false;
     return this.publisher.switchScreen();
+  }
+
+  setSharedPaused(paused: boolean): void {
+    this.publisher.setPaused(paused);
+  }
+
+  isSharedPaused(): boolean {
+    return this.publisher.isPaused();
   }
 
   setSharedAudioMuted(muted: boolean): void {

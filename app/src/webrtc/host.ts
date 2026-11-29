@@ -36,6 +36,7 @@ export interface HostCallbacks {
   onActiveStreamsChange?: (streams: ActiveStreamInfo[], watchedStreamerId: string | null) => void;
   onRemoteStream?: (stream: MediaStream | null, streamer: ActiveStreamInfo | null) => void;
   onRemoteBanner?: (text: string | null) => void;
+  onRemotePausedChange?: (paused: boolean) => void;
   onSignalingStatus?: (status: "connected" | "reconnecting") => void;
   onEnded: (reason?: string) => void;
   onError: (message: string) => void;
@@ -79,6 +80,7 @@ export class HostManager {
         this.callbacks.onRemoteStream?.(stream, info);
       },
       onBanner: (text) => this.callbacks.onRemoteBanner?.(text),
+      onPausedChange: (paused) => this.callbacks.onRemotePausedChange?.(paused),
     });
   }
 
@@ -271,6 +273,14 @@ export class HostManager {
   async switchAudioTarget(target: AudioCaptureTarget): Promise<void> {
     if (!this.active) return;
     await this.publisher.switchAudioTarget(target);
+  }
+
+  setPaused(paused: boolean): void {
+    this.publisher.setPaused(paused);
+  }
+
+  isPaused(): boolean {
+    return this.publisher.isPaused();
   }
 
   setAudioMuted(muted: boolean): void {

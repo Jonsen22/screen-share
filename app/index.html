@@ -61,6 +61,19 @@
             </svg>
           </button>
           <button
+            id="btn-open-settings"
+            class="icon-btn icon-btn-settings"
+            type="button"
+            title="Global Hotkeys &amp; System Tray Settings"
+            aria-label="Global Hotkeys and System Tray Settings"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span id="settings-warning-dot" class="warning-dot hidden" aria-hidden="true"></span>
+          </button>
+          <button
             id="btn-open-intro"
             class="icon-btn"
             type="button"
@@ -185,14 +198,43 @@
                 </div>
               </div>
 
-              <div class="stage-card">
+              <div id="host-preview-wrap" class="stage-card">
                 <div class="stage-overlay-top">
-                  <span class="live-pill"><span class="live-dot"></span>LIVE</span>
+                  <span id="host-live-pill" class="live-pill"><span class="live-dot"></span><span id="host-live-pill-text">LIVE</span></span>
                   <span id="host-video-meta" class="meta-pill">Connecting...</span>
                   <span id="host-viewer-pill" class="meta-pill">0 / 5 Viewers</span>
                 </div>
                 <video id="host-preview" class="video-surface" autoplay muted playsinline></video>
                 <video id="host-remote-video" class="video-surface hidden" autoplay playsinline></video>
+
+                <div id="host-paused-overlay" class="paused-overlay hidden" role="status" aria-live="polite">
+                  <div class="paused-overlay-card">
+                    <div class="paused-overlay-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="6" y="4" width="4" height="16" rx="1" />
+                        <rect x="14" y="4" width="4" height="16" rx="1" />
+                      </svg>
+                    </div>
+                    <div class="paused-overlay-title">Stream Paused</div>
+                    <p class="paused-overlay-sub">Host will be right back — video &amp; audio are muted for privacy.</p>
+                    <button id="btn-host-resume-overlay" class="btn btn-warning-active btn-sm" type="button">
+                      Resume Stream
+                    </button>
+                  </div>
+                </div>
+
+                <div id="host-remote-paused-overlay" class="paused-overlay hidden" role="status" aria-live="polite">
+                  <div class="paused-overlay-card">
+                    <div class="paused-overlay-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="6" y="4" width="4" height="16" rx="1" />
+                        <rect x="14" y="4" width="4" height="16" rx="1" />
+                      </svg>
+                    </div>
+                    <div class="paused-overlay-title">Stream Paused</div>
+                    <p class="paused-overlay-sub">Streamer will be right back.</p>
+                  </div>
+                </div>
 
                 <div id="host-remote-banner" class="center-banner hidden">
                   <span id="host-remote-banner-text">Connecting...</span>
@@ -255,6 +297,15 @@
 
               <button id="btn-switch-screen" class="btn btn-primary full-width" type="button">
                 Change Screen / Window
+              </button>
+
+              <button id="btn-host-pause" class="btn btn-secondary full-width" type="button" aria-pressed="false">
+                <span id="host-pause-label">Pause Stream</span>
+                <span id="host-pause-hint" class="btn-kbd">Ctrl+Shift+P</span>
+              </button>
+
+              <button id="host-hotkey-warning" class="hotkey-warning-pill hidden" type="button">
+                Some global hotkeys conflicted — click to review
               </button>
 
               <div class="live-quality-grid">
@@ -327,9 +378,14 @@
 
               <div class="sidebar-spacer"></div>
 
-              <button id="btn-stop-share" class="btn btn-danger btn-lg full-width" type="button">
-                Stop Sharing
-              </button>
+              <div class="sidebar-bottom-actions">
+                <button id="btn-host-hide-tray" class="btn btn-secondary full-width hidden" type="button">
+                  Hide to Tray
+                </button>
+                <button id="btn-stop-share" class="btn btn-danger btn-lg full-width" type="button">
+                  Stop Sharing
+                </button>
+              </div>
             </aside>
           </div>
         </section>
@@ -383,7 +439,10 @@
               </div>
               <div class="streams-bar-actions">
                 <div id="viewer-share-controls" class="viewer-share-controls hidden">
-                  <span class="live-pill"><span class="live-dot"></span>SHARING</span>
+                  <span id="viewer-sharing-pill" class="live-pill"><span class="live-dot"></span><span id="viewer-sharing-pill-text">SHARING</span></span>
+                  <button id="btn-viewer-share-pause" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">
+                    Pause
+                  </button>
                   <button id="btn-viewer-switch-screen" class="btn btn-secondary btn-sm" type="button">
                     Change Screen
                   </button>
@@ -400,6 +459,22 @@
             <div id="viewer-video-wrap" class="stage-card viewer-video-card">
               <video id="viewer-video" class="video-surface" autoplay playsinline></video>
               <video id="viewer-local-preview" class="video-surface hidden" autoplay muted playsinline></video>
+
+              <div id="viewer-paused-overlay" class="paused-overlay hidden" role="status" aria-live="polite">
+                <div class="paused-overlay-card">
+                  <div class="paused-overlay-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="6" y="4" width="4" height="16" rx="1" />
+                      <rect x="14" y="4" width="4" height="16" rx="1" />
+                    </svg>
+                  </div>
+                  <div class="paused-overlay-title">Stream Paused</div>
+                  <p id="viewer-paused-sub" class="paused-overlay-sub">Host will be right back.</p>
+                  <button id="btn-viewer-resume-overlay" class="btn btn-warning-active btn-sm hidden" type="button">
+                    Resume Stream
+                  </button>
+                </div>
+              </div>
 
               <div id="viewer-banner" class="center-banner hidden">
                 <span id="viewer-banner-text">Connecting to host...</span>
@@ -557,7 +632,7 @@
             <li class="intro-item">
               <div class="intro-item-title">Quick Tips &amp; Shortcuts</div>
               <p class="muted small">
-                Hosts can switch screens, quality, or audio source live without closing the room. While watching, press <kbd>I</kbd> for the telemetry HUD, <kbd>P</kbd> for the always-on-top Mini Player, and <kbd>F</kbd> (or double-click) for fullscreen.
+                Hosts can switch screens, quality, or audio source live without closing the room, or hide the app to the Windows system tray. Use global hotkeys (<kbd>Ctrl+Shift+P</kbd> Privacy Pause, <kbd>Ctrl+Shift+M</kbd> Mute Audio, <kbd>Ctrl+Shift+S</kbd> Stop Sharing) even while in full-screen games — customize them anytime via the gear icon. While watching, press <kbd>I</kbd> for telemetry, <kbd>P</kbd> for Mini Player, and <kbd>F</kbd> for fullscreen.
               </p>
             </li>
           </ul>
@@ -749,6 +824,103 @@
               </button>
             </div>
           </form>
+        </div>
+      </div>
+
+      <!-- HOTKEYS & SYSTEM TRAY SETTINGS MODAL -->
+      <div
+        id="settings-modal"
+        class="modal-backdrop hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+      >
+        <div class="modal-card modal-card-wide">
+          <div class="intro-head">
+            <div>
+              <h2 id="settings-modal-title">Hotkeys &amp; System Tray</h2>
+              <p class="muted small">
+                Global shortcuts work even while another window or full-screen game has focus.
+              </p>
+            </div>
+            <button id="btn-hotkeys-reset" class="btn btn-ghost btn-sm" type="button">
+              Reset Defaults
+            </button>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">Global Hotkeys</div>
+
+            <div class="hotkey-row">
+              <div class="hotkey-info">
+                <div class="hotkey-label">Privacy Pause (BRB)</div>
+                <div id="hotkey-status-pause" class="hotkey-status muted small">Active</div>
+              </div>
+              <div class="hotkey-actions">
+                <button id="btn-hotkey-pause" class="btn btn-secondary btn-sm hotkey-record-btn" type="button">
+                  Ctrl+Shift+P
+                </button>
+                <button id="btn-hotkey-pause-clear" class="btn btn-ghost btn-sm" type="button" title="Disable shortcut">
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div class="hotkey-row">
+              <div class="hotkey-info">
+                <div class="hotkey-label">Mute Stream Audio</div>
+                <div id="hotkey-status-mute" class="hotkey-status muted small">Active</div>
+              </div>
+              <div class="hotkey-actions">
+                <button id="btn-hotkey-mute" class="btn btn-secondary btn-sm hotkey-record-btn" type="button">
+                  Ctrl+Shift+M
+                </button>
+                <button id="btn-hotkey-mute-clear" class="btn btn-ghost btn-sm" type="button" title="Disable shortcut">
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div class="hotkey-row">
+              <div class="hotkey-info">
+                <div class="hotkey-label">Stop Sharing</div>
+                <div id="hotkey-status-stop" class="hotkey-status muted small">Active</div>
+              </div>
+              <div class="hotkey-actions">
+                <button id="btn-hotkey-stop" class="btn btn-secondary btn-sm hotkey-record-btn" type="button">
+                  Ctrl+Shift+S
+                </button>
+                <button id="btn-hotkey-stop-clear" class="btn btn-ghost btn-sm" type="button" title="Disable shortcut">
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <p id="settings-hotkey-hint" class="field-hint">
+              Click any shortcut button, then press your desired key combination (Esc to cancel).
+            </p>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">System Tray</div>
+            <label class="checkbox-row" for="pref-minimize-to-tray">
+              <input id="pref-minimize-to-tray" type="checkbox" />
+              <span>Always minimize to tray when closing window</span>
+            </label>
+            <p class="field-hint">
+              While sharing or watching a live stream, closing the window automatically minimizes to the Windows system tray so your session stays connected. Right-click the tray icon and choose Quit to exit completely.
+            </p>
+          </div>
+
+          <div id="settings-error" class="alert alert-error hidden"></div>
+
+          <div class="actions-row">
+            <button id="btn-settings-close" class="btn btn-primary" type="button">
+              Done
+            </button>
+          </div>
         </div>
       </div>
     </div>

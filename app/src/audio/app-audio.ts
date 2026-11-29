@@ -170,6 +170,7 @@ export class AppAudioBridge {
     if (!this.worklet) {
       await this.init();
     }
+    this.worklet?.port.postMessage({ type: "mute", value: this.muted });
     await this.ensureRunning();
 
     const channel = new Channel<ArrayBuffer | Uint8Array | number[]>();
@@ -189,6 +190,7 @@ export class AppAudioBridge {
       await invoke("start_app_audio", { pid: target.pid, exclude: false, onAudio: channel });
     }
     this.activeTarget = target;
+    this.worklet?.port.postMessage({ type: "mute", value: this.muted });
   }
 
   setMuted(muted: boolean): void {
@@ -264,6 +266,7 @@ export class AppAudioBridge {
       await invoke("stop_app_audio").catch(() => {});
     }
     this.activeTarget = { kind: "none" };
+    this.muted = false;
     this.monitoringLocally = false;
     this.chunksReceived = 0;
     this.lastChunkAt = 0;

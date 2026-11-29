@@ -26,6 +26,7 @@ const streamsList = el("streams-list");
 const webShareCta = el("web-share-cta");
 const viewerVideoWrap = el("viewer-video-wrap");
 const viewerVideo = el("viewer-video");
+const viewerPausedOverlay = el("viewer-paused-overlay");
 const viewerBanner = el("viewer-banner");
 const viewerBannerText = el("viewer-banner-text");
 const btnUnmuteOverlay = el("btn-unmute-overlay");
@@ -352,6 +353,7 @@ class WebViewer {
     }
 
     this.watchedStreamerId = streamerId;
+    setPausedOverlay(false);
     this.remoteStream = new MediaStream();
     this.pendingIce = [];
     this.remoteSet = false;
@@ -403,6 +405,7 @@ class WebViewer {
     this.prevAudioTimestamp = 0;
     viewerVideo.srcObject = null;
     btnUnmuteOverlay.classList.add("hidden");
+    setPausedOverlay(false);
   }
 
   scheduleReattach(delayMs = 3000) {
@@ -459,6 +462,7 @@ class WebViewer {
     }
     viewerVideo.srcObject = null;
     btnUnmuteOverlay.classList.add("hidden");
+    setPausedOverlay(false);
     viewerStage.classList.add("hidden");
     viewerJoin.classList.remove("hidden");
     btnJoinRoom.disabled = false;
@@ -604,6 +608,8 @@ class WebViewer {
         } else {
           this.pendingIce.push(payload.candidate);
         }
+      } else if (payload.kind === "stream_paused") {
+        setPausedOverlay(Boolean(payload.paused));
       }
     } catch (err) {
       setBanner(`WebRTC negotiation failed: ${String(err)}`);
@@ -726,7 +732,12 @@ class WebViewer {
     this.roomCode = "";
     this.viewerId = "";
     this.viewerToken = "";
+    setPausedOverlay(false);
   }
+}
+
+function setPausedOverlay(paused) {
+  viewerPausedOverlay.classList.toggle("hidden", !paused);
 }
 
 function setBanner(text) {

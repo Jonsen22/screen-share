@@ -93,6 +93,8 @@ export class StreamPublisher {
   private contentHint: ContentHintMode = "motion";
   private selfId = "host";
   private active = false;
+  private paused = false;
+  private audioMuted = false;
 
   constructor(signaling: SignalingClient, callbacks: StreamPublisherCallbacks = {}) {
     this.signaling = signaling;
@@ -188,6 +190,9 @@ export class StreamPublisher {
 
       this.outboundStream = new MediaStream([videoTrack, audioTrack]);
       this.active = true;
+      this.paused = false;
+      this.audioMuted = false;
+      this.applyTrackMuteState();
       this.attachVideoEndedHandler(videoTrack);
       return videoStream;
     } catch (err) {
@@ -227,6 +232,8 @@ export class StreamPublisher {
     if ("contentHint" in nextTrack) {
       nextTrack.contentHint = this.contentHint;
     }
+    // Preserve Privacy Pause before attaching the new track so zero frames leak
+    nextTrack.enabled = !this.paused;
 
     const prevStream = this.videoStream;
     const prevTrack = prevStream?.getVideoTracks()[0];
@@ -257,6 +264,7 @@ export class StreamPublisher {
     }
 
     this.videoStream = nextStream;
+    this.applyTrackMuteState();
     this.attachVideoEndedHandler(nextTrack);
     this.callbacks.onStreamChanged?.(nextStream);
     return true;
@@ -289,17 +297,55 @@ export class StreamPublisher {
     await Promise.all(tasks);
   }
 
+  private applyTrackMuteState(): void {
+    const effectiveAudioMuted = this.paused || this.audioMuted;
+    for (const track of this.videoStream?.getVideoTracks() ?? []) {
+      track.enabled = !this.paused;
+    }
+    for (const track of this.outboundStream?.getVideoTracks() ?? []) {
+      track.enabled = !this.paused;
+    }
+    for (const track of this.outboundStream?.getAudioTracks() ?? []) {
+      track.enabled = !effectiveAudioMuted;
+    }
+    this.audioBridge.setMuted(effectiveAudioMuted);
+  }
+
   async switchAudioTarget(target: AudioCaptureTarget): Promise<void> {
     if (!this.active) return;
     await this.audioBridge.setTarget(target);
+    this.applyTrackMuteState();
+  }
+
+  setPaused(paused: boolean): void {
+    if (!this.active) return;
+    this.paused = paused;
+    this.applyTrackMuteState();
+    for (const watcherId of this.peers.keys()) {
+      try {
+        this.signaling.send({
+          type: "signal",
+          targetId: watcherId,
+          streamId: this.selfId,
+          payload: { kind: "stream_paused", paused },
+        });
+      } catch {
+        // Ignore send failure during teardown
+      }
+    }
+  }
+
+  isPaused(): boolean {
+    return this.paused;
   }
 
   setAudioMuted(muted: boolean): void {
-    this.audioBridge.setMuted(muted);
+    this.audioMuted = muted;
+    this.applyTrackMuteState();
   }
 
   isAudioMuted(): boolean {
-    return this.audioBridge.isMuted();
+    return this.audioMuted;
   }
 
   setMonitorLocally(enabled: boolean): void {
@@ -390,6 +436,14 @@ export class StreamPublisher {
         streamId: this.selfId,
         payload: { kind: "offer", sdp: pc.localDescription! },
       });
+      if (this.paused) {
+        this.signaling.send({
+          type: "signal",
+          targetId: watcherId,
+          streamId: this.selfId,
+          payload: { kind: "stream_paused", paused: true },
+        });
+      }
     } catch (err) {
       this.callbacks.onError?.(`Failed to negotiate with viewer ${nickname}: ${String(err)}`);
       this.removeWatcher(watcherId);
@@ -453,6 +507,8 @@ export class StreamPublisher {
 
   async stop(): Promise<void> {
     this.active = false;
+    this.paused = false;
+    this.audioMuted = false;
     for (const peer of this.peers.values()) {
       try {
         peer.pc.close();

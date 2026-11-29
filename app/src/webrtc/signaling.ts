@@ -1,7 +1,8 @@
 export type SignalPayload =
   | { kind: "offer"; sdp: RTCSessionDescriptionInit }
   | { kind: "answer"; sdp: RTCSessionDescriptionInit }
-  | { kind: "ice"; candidate: RTCIceCandidateInit };
+  | { kind: "ice"; candidate: RTCIceCandidateInit }
+  | { kind: "stream_paused"; paused: boolean };
 
 export interface ActiveStreamInfo {
   streamerId: string;

@@ -111,6 +111,19 @@
           <div id="viewer-video-wrap" class="stage-card viewer-video-card">
             <video id="viewer-video" class="video-surface" autoplay playsinline></video>
 
+            <div id="viewer-paused-overlay" class="paused-overlay hidden" role="status" aria-live="polite">
+              <div class="paused-overlay-card">
+                <div class="paused-overlay-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="6" y="4" width="4" height="16" rx="1" />
+                    <rect x="14" y="4" width="4" height="16" rx="1" />
+                  </svg>
+                </div>
+                <div class="paused-overlay-title">Stream Paused</div>
+                <p class="paused-overlay-sub">Host will be right back.</p>
+              </div>
+            </div>
+
             <div id="viewer-banner" class="center-banner hidden">
               <span id="viewer-banner-text">Connecting to host...</span>
             </div>
